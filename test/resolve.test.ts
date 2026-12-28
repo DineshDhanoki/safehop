@@ -27,6 +27,12 @@ describe("resolveVersion", () => {
     expect(resolveVersion(p, "^1.0.0")).toEqual({ version: "1.2.0" });
   });
 
+  it("prefers the latest tag when it satisfies the range, like npm does", () => {
+    const q: Packument = { ...p, versions: { ...p.versions, "1.3.0": v("1.3.0") }, time: { ...p.time, "1.3.0": "2026-06-01T00:00:00Z" } };
+    expect(resolveVersion(q, "^1.0.0")).toEqual({ version: "1.2.0" });
+    expect(resolveVersion(q, "^1.3.0")).toEqual({ version: "1.3.0" });
+  });
+
   it("resolves an exact version", () => {
     expect(resolveVersion(p, "1.1.0")).toEqual({ version: "1.1.0" });
   });
@@ -52,5 +58,25 @@ describe("previousVersion", () => {
 
   it("compares a prerelease against earlier stable versions", () => {
     expect(previousVersion(p, "1.2.0-beta.1")).toBe("1.1.0");
+  });
+
+  it("skips versions published shortly before the target, so back-to-back bad releases cannot become the baseline", () => {
+    const q: Packument = {
+      name: "demo",
+      "dist-tags": { latest: "2.0.2" },
+      versions: { "2.0.0": v("2.0.0"), "2.0.1": v("2.0.1"), "2.0.2": v("2.0.2") },
+      time: { "2.0.0": "2026-01-01T00:00:00Z", "2.0.1": "2026-12-27T10:00:00Z", "2.0.2": "2026-12-27T11:00:00Z" },
+    };
+    expect(previousVersion(q, "2.0.2")).toBe("2.0.0");
+  });
+
+  it("returns null when no earlier version is established", () => {
+    const q: Packument = {
+      name: "demo",
+      "dist-tags": {},
+      versions: { "1.0.0": v("1.0.0"), "1.0.1": v("1.0.1") },
+      time: { "1.0.0": "2026-12-27T10:00:00Z", "1.0.1": "2026-12-27T11:00:00Z" },
+    };
+    expect(previousVersion(q, "1.0.1")).toBeNull();
   });
 });

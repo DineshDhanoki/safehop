@@ -1,20 +1,36 @@
 import semver from "semver";
 import type { Packument } from "../types.js";
+import { AGE_WARN_HOURS } from "./signals.js";
 
+/** Picks the version npm would install: dist-tag, exact, then `latest` if it satisfies the range, then the highest match. */
 export function resolveVersion(p: Packument, range: string): { version: string } | { unpublished: string } | null {
   const tagged = p["dist-tags"][range];
   if (tagged && p.versions[tagged]) return { version: tagged };
   if (p.versions[range]) return { version: range };
   if (semver.valid(range) && p.time[range]) return { unpublished: range };
   if (semver.validRange(range) === null) return null;
+  const latest = p["dist-tags"].latest;
+  if (latest && p.versions[latest] && semver.satisfies(latest, range)) return { version: latest };
   const best = semver.maxSatisfying(Object.keys(p.versions), range);
   return best ? { version: best } : null;
 }
 
+/**
+ * The baseline to diff against: the highest lower version published at least AGE_WARN_HOURS before
+ * `version`. Versions published just before the target are skipped, so an attacker's earlier release
+ * in the same burst cannot serve as the baseline. Without a timestamp for `version`, falls back to
+ * the highest lower version.
+ */
 export function previousVersion(p: Packument, version: string): string | null {
   const allowPre = semver.prerelease(version) !== null;
+  const targetTime = Date.parse(p.time[version] ?? "");
+  const established = (v: string) => {
+    if (Number.isNaN(targetTime)) return true;
+    const t = Date.parse(p.time[v] ?? "");
+    return !Number.isNaN(t) && targetTime - t >= AGE_WARN_HOURS * 3_600_000;
+  };
   const lower = Object.keys(p.versions)
-    .filter((v) => semver.valid(v) && semver.lt(v, version) && (allowPre || semver.prerelease(v) === null))
+    .filter((v) => semver.valid(v) && semver.lt(v, version) && (allowPre || semver.prerelease(v) === null) && established(v))
     .sort(semver.rcompare);
   return lower[0] ?? null;
 }

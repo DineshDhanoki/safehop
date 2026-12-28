@@ -51,11 +51,12 @@ export function provenanceDropped({ p, version, prev }: SignalContext): Signal |
   return warn("provenance-dropped", `${prev} had a provenance attestation, ${version} does not: possibly published outside the usual CI`);
 }
 
-export function publisherChange({ p, version }: SignalContext): Signal | null {
+/** Compares against publishers at or below the established baseline, never the versions right before the target. */
+export function publisherChange({ p, version, prev }: SignalContext): Signal | null {
   const publisher = p.versions[version]?._npmUser?.name;
-  if (!publisher) return null;
+  if (!publisher || !prev) return null;
   const recent = Object.keys(p.versions)
-    .filter((v) => semver.valid(v) && semver.lt(v, version))
+    .filter((v) => semver.valid(v) && semver.lte(v, prev))
     .sort(semver.rcompare)
     .slice(0, PUBLISHER_LOOKBACK)
     .map((v) => p.versions[v]?._npmUser?.name)

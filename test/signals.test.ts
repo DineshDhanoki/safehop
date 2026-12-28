@@ -89,6 +89,10 @@ describe("publisherChange", () => {
     const p = pkg({ "1.0.0": u("dom"), "1.0.1": u("ann"), "1.0.2": u("dom") }, {});
     expect(publisherChange(ctx(p, "1.0.2", "1.0.1"))).toBeNull();
   });
+  it("ignores publishers of versions newer than the baseline (back-to-back attacker releases)", () => {
+    const p = pkg({ "1.0.0": u("dom"), "1.0.1": u("stranger"), "1.0.2": u("stranger") }, {});
+    expect(publisherChange(ctx(p, "1.0.2", "1.0.0"))?.id).toBe("publisher-change");
+  });
   it("only looks back 5 versions", () => {
     const vs: Record<string, Partial<PackumentVersion>> = { "1.0.0": u("old") };
     for (let i = 1; i <= 5; i++) vs[`1.0.${i}`] = u("new");
