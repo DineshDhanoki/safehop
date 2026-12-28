@@ -93,6 +93,12 @@ const PLAIN = { segments: /&&|\|\||\$\(|<\(|[;\n()`]|(?<!>)\||(?<![<>])&(?!>)/, 
 type Splitters = typeof STRICT;
 /** Quotes and escapes (bash, PowerShell, cmd) can change what `>`, `&` and `#` mean. */
 const QUOTED_OR_ESCAPED = /["'`\\^]|<#/;
+/** Shells split words only at space, tab and newline; anything else that looks like space is suspect. */
+const UNUSUAL_SPACE = /[\v\f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+/** Substitutions run wherever they appear, even inside a redirection target. */
+const SUBSTITUTION = /\$\(|`|\$\{|<\(|>\(/;
+/** `$HOME/bin/tool`: a plain variable followed by a literal path names a fixed program. */
+const VAR_PATH = /^\$[A-Za-z_][A-Za-z0-9_]*(\/[^$`{}()\\/]+)+$/;
 /** Longer commands are not parsed at all, so parsing can never outlast the hook's deadline. */
 export const MAX_COMMAND_CHARS = 100_000;
 /** A redirection operator alone (its target is the next word) or with its target attached. Not `<<` or `<(`. */
@@ -142,7 +148,7 @@ function stripComments(cmd: string): string {
   return cmd
     .split("\n")
     .map((line) => {
-      const m = /(^|\s)#/.exec(line);
+      const m = /(^|[ \t])#/.exec(line);
       if (m === null) return line;
       const at = m.index + (m[1] as string).length;
       return mentionsPm(line.slice(at + 1)) ? line : line.slice(0, at);
@@ -153,12 +159,19 @@ function stripComments(cmd: string): string {
 export function parseInstallCommand(cmd: string): ParsedCommand {
   const out: ParsedCommand = { specs: [], concerns: [] };
   if (cmd.length > MAX_COMMAND_CHARS) {
-    if (mentionsPm(cmd)) out.concerns.push(`the command is too long to check (${cmd.length} characters)`);
+    out.concerns.push(`the command is too long to check (${cmd.length} characters)`);
     return out;
   }
-  const joined = cmd.replace(/\\\r?\n/g, " ").replace(/`\r?\n/g, " ");
+  // The shell removes a line continuation entirely, even inside a word: `n\<newline>pm` is `npm`.
+  const joined = cmd.replace(/\\\r?\n/g, "").replace(/`\r?\n/g, "");
   // Comment stripping and redirection-aware splitting only where no quote or escape can change an operator.
-  const plain = !QUOTED_OR_ESCAPED.test(joined);
+  const plain = !QUOTED_OR_ESCAPED.test(cmd);
+  if (!plain && /&>|>&/.test(joined) && mentionsPm(joined)) {
+    out.concerns.push("combines quoting or escapes with a &> or >& redirection, which Safehop cannot split reliably");
+  }
+  if (UNUSUAL_SPACE.test(joined) && mentionsPm(joined)) {
+    out.concerns.push("contains unusual whitespace or control characters, which shells and Safehop may split differently");
+  }
   const text = plain ? stripComments(joined) : joined;
   const split = plain ? PLAIN : STRICT;
   commandWideConcerns(text, split, out);
@@ -170,7 +183,7 @@ export function parseInstallCommand(cmd: string): ParsedCommand {
 /** Checks that need the raw text: expansion inside a package manager call, piping into a shell, config redirection. */
 function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand): void {
   for (const part of cmd.split(split.parts)) {
-    if (mentionsPm(part) && EXPANSION.test(dropRedirects(rawWords(part)).join(" "))) {
+    if (mentionsPm(part) && (SUBSTITUTION.test(part) || EXPANSION.test(dropRedirects(rawWords(part)).join(" ")))) {
       out.concerns.push(`"${clean(part.trim())}" uses shell expansion, so Safehop cannot see what it installs`);
     }
     // Before splitting at parentheses: a non-install subcommand whose arguments mention a package manager.
@@ -191,13 +204,17 @@ function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand):
     const toks = words(segment).filter((t) => !(RESERVED.has(t) || ASSIGNMENT.test(t) || ENV_SETTERS.has(tool(t))));
     const head = toks[0];
     const wrapped = head !== undefined && (WRAPPERS.has(tool(head)) || PASS_THROUGH.has(tool(head)));
-    const named = (wrapped ? toks.slice(1) : toks.slice(0, 1)).find((t) => EXPANSION.test(tool(t)) && !/^\$env:/i.test(t));
+    const first = wrapped ? 1 : 0;
+    const candidates = wrapped ? toks.slice(1) : toks.slice(0, 1);
+    // `$env:X = 1` assigns in PowerShell; `& $env:X i evil` runs whatever $env:X names.
+    const envAssignment = (k: number) => /^\$env:[A-Za-z_][A-Za-z0-9_]*=/i.test(toks[first + k] as string) || (toks[first + k + 1] ?? "").startsWith("=");
+    const named = candidates.find((t, k) => EXPANSION.test(t) && !VAR_PATH.test(t) && !(/^\$env:/i.test(t) && envAssignment(k)));
     if (named !== undefined) {
       out.concerns.push(`runs a command named by a variable (${clean(named)}), so Safehop cannot see which program it is`);
     }
   }
   const unescaped = (s: string) => mentionsPm(s.replace(/[\\^`]/g, "")) || mentionsPm(s.replace(/[\\^`]/g, " "));
-  if (/(^|\s|\d)<<-?/.test(cmd) && unescaped(cmd)) out.concerns.push("feeds a here-document or here-string, whose text Safehop cannot follow");
+  if (/<</.test(cmd) && unescaped(cmd)) out.concerns.push("feeds a here-document or here-string, whose text Safehop cannot follow");
   if (mentionsPm(cmd)) {
     for (const stage of cmd.split(/(?<!\|)\|(?!\|)/).slice(1)) {
       const toks = words(stage.split(split.parts)[0] ?? "");
@@ -356,7 +373,7 @@ function parsePm(pm: string, rest: string[], out: ParsedCommand, viaXargs: boole
     return;
   }
   if (isPmOrWrapper(sub)) return parseSegment([sub, ...args], out, false);
-  if (sub === "pkg" && args.find((t) => !t.startsWith("-")) === "set" && args.some((t) => /dependencies|overrides|resolutions/i.test(t))) {
+  if (sub === "pkg" && args.includes("set") && args.some((t) => /dependencies|overrides|resolutions/i.test(t))) {
     out.concerns.push(`${pm} pkg set edits dependencies or overrides, and Safehop does not check what a later bare install reads from package.json`);
   }
   if (!KNOWN_SUBCOMMANDS.has(sub) && args.some((t) => !t.startsWith("-"))) {

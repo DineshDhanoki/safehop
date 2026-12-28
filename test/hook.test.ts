@@ -463,12 +463,46 @@ describe("final review fixes, round 2: quoting and escapes never hide an install
 
   it("asks without parsing a command that is too long", () => {
     expect(concerns("npm i " + "a".repeat(200_000))).toMatch(/too long/);
-    expect(parseInstallCommand("x".repeat(200_000)).concerns).toEqual([]);
+    expect(concerns("x".repeat(200_000))).toMatch(/too long/);
   });
 
   it("scans many # characters in linear time", () => {
     const start = Date.now();
     parseInstallCommand("npm i left-pad # " + "npm #".repeat(19_000));
     expect(Date.now() - start).toBeLessThan(1000);
+  });
+});
+
+describe("final review fixes, round 3", () => {
+  const specs = (cmd: string) => parseInstallCommand(cmd).specs;
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+  const checked = (cmd: string) => specs(cmd).includes("evil") || concerns(cmd) !== "";
+
+  it.each([
+    [`npm i left-pad &>log evil; echo "hi"`],
+    [`bash<<<"npm i evil"`],
+    ["${PM/x/npm} i evil"],
+    ["n\\\npm i evil"],
+    ["np\\\nm i evil"],
+    ["npm i left-pad >$(npm i evil)"],
+    ["& $env:PM i evil"],
+    ["npm pkg --workspace a set dependencies.evil=1.0.0"],
+    ["npm i left-pad\u00a0# ; x i evil"],
+  ])("never stays silent: %s", (cmd) => {
+    expect(checked(cmd)).toBe(true);
+  });
+
+  it("asks on any over-long command", () => {
+    expect(concerns("x".repeat(200_000))).toMatch(/too long/);
+  });
+
+  it("still allows $VAR redirect targets and $HOME paths quietly", () => {
+    expect(concerns("npm i left-pad 2>$null")).toBe("");
+    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
+    expect(concerns("$env:CI = 'true'")).toBe("");
+  });
+
+  it("joins a bash line continuation without adding a space", () => {
+    expect(specs("npm i left-pad \\\n  zod")).toEqual(["left-pad", "zod"]);
   });
 });
