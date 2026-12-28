@@ -496,9 +496,8 @@ describe("final review fixes, round 3", () => {
     expect(concerns("x".repeat(200_000))).toMatch(/too long/);
   });
 
-  it("still allows $VAR redirect targets and $HOME paths quietly", () => {
+  it("still allows $VAR redirect targets quietly", () => {
     expect(concerns("npm i left-pad 2>$null")).toBe("");
-    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
     expect(concerns("$env:CI = 'true'")).toBe("");
   });
 
@@ -550,7 +549,6 @@ describe("final review fixes, round 4", () => {
   it("keeps everyday commands quiet", () => {
     expect(specs("npm i left-pad \\\n  zod")).toEqual(["left-pad", "zod"]);
     expect(concerns("npm i left-pad \\\n  zod")).toBe("");
-    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
     expect(concerns("npm test\r\n")).toBe("");
     expect(concerns("NODE_ENV=test npm test")).toBe("");
     expect(concerns(`git commit -m "PM=npm"`)).toBe("");
@@ -586,8 +584,6 @@ describe("final review fixes, round 5", () => {
   );
 
   it("keeps everyday commands quiet", () => {
-    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
-    expect(concerns("cd $HOME && $HOME/bin/tool")).toBe("");
     expect(concerns("NODE_ENV=test npm test")).toBe("");
     expect(concerns(`MSG="hello world" node x.js`)).toBe("");
     expect(concerns(`git commit -m "PM=npm"`)).toBe("");
@@ -612,4 +608,26 @@ describe("final review fixes, round 6", () => {
   it("keeps a plain continuation quiet", () => {
     expect(parseInstallCommand("npm i left-pad \\\n  zod")).toEqual({ specs: ["left-pad", "zod"], concerns: [] });
   });
+});
+
+describe("final review fixes, round 7", () => {
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+
+  it.each([["$HOME/.local/bin/foo --version"], ["cd $HOME && $HOME/bin/tool"], ["mapfile -t HOME < f; $HOME/bin/tool"]])(
+    "asks whenever a variable names the program, even a path variable: %j",
+    (cmd) => {
+      expect(concerns(cmd)).toMatch(/variable/);
+    },
+  );
+
+  it.each([["n\\pm\u0085i evil"], ["ls\u0001"]])("asks on any control character: %j", (cmd) => {
+    expect(concerns(cmd)).toMatch(/unusual whitespace/);
+  });
+
+  it.each([[`export "PM=npm"; make deps`], [`export P"M"=npm; make deps`], ["$env:PM = 'C:\\nodejs\\npm.cmd'; node build.js"]])(
+    "unquotes assignments the way the shell does: %j",
+    (cmd) => {
+      expect(concerns(cmd)).toMatch(/assigns/);
+    },
+  );
 });

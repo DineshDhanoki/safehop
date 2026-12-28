@@ -100,13 +100,8 @@ const QUOTED_OR_ESCAPED = /["'`\\^]|<#/;
 const UNUSUAL_SPACE = /[^\S \t\n]|[\x00-\x08\x0e-\x1f\x7f-\x9f\u180e\u200b-\u200d\u2060]/g;
 /** Substitutions run wherever they appear, even inside a redirection target. */
 const SUBSTITUTION = /\$\(|`|\$\{|<\(|>\(/;
-/** `$HOME/bin/tool`: a well-known path variable followed by a literal path names a fixed program. */
-const VAR_PATH = /^\$([A-Za-z_][A-Za-z0-9_]*)(\/[^$`{}()\\/]+)+$/;
-/** Commands that set a variable whose name they may compute, so the name cannot be seen in the text. */
-const VAR_SETTERS = /(^|[\s;&|(){}])(export|declare|typeset|local|readonly|read|printf|eval|set|unset|source|\.|set-variable|new-variable|sv|nv|set-item|si|new-item|ni|clear-variable|remove-variable)(?=$|[\s;&|(){}=])|variable:/i;
 /** Words with quotes and escapes kept inside them: `A="x y"`, `A=x\ y`, `'it''s'`. */
 const QUOTED_WORD = /(?:\\.|`.|[^\s"'\\`]+|"(?:\\.|[^"\\])*"?|'[^']*'?)+/gs;
-const PATH_VARS = new Set(["home", "pwd", "oldpwd", "tmpdir", "userprofile", "appdata", "localappdata", "xdg_config_home", "xdg_data_home", "xdg_cache_home"]);
 /** Longer commands are not parsed at all, so parsing can never outlast the hook's deadline. */
 export const MAX_COMMAND_CHARS = 100_000;
 /** A redirection operator alone (its target is the next word) or with its target attached. Not `<<` or `<(`. */
@@ -192,7 +187,7 @@ function parseText(joined: string, cmd: string): ParsedCommand {
   }
   // Checked with the odd characters read as spaces: `npm<NEL>i evil` names npm to a shell that splits there.
   const spaced = joined.replace(UNUSUAL_SPACE, " ");
-  if (spaced !== joined && mentionsPm(spaced)) {
+  if (spaced !== joined) {
     out.concerns.push("contains unusual whitespace or control characters, which shells and Safehop may split differently");
   }
   const text = plain ? stripComments(joined) : joined;
@@ -201,17 +196,6 @@ function parseText(joined: string, cmd: string): ParsedCommand {
   for (const segment of text.split(split.segments)) parseSegment(segmentWords(segment, out), out, false);
   out.concerns = [...new Set(out.concerns)];
   return out;
-}
-
-/** `$HOME/bin/tool`, as long as the command never mentions HOME other than to expand it (no `HOME=`, `export HOME`). */
-function fixedPath(t: string, cmd: string): boolean {
-  const name = VAR_PATH.exec(t)?.[1];
-  if (name === undefined || !PATH_VARS.has(name.toLowerCase())) return false;
-  // Quotes and escapes vanish before a shell reads a name: `export H"OME"=x` sets HOME.
-  const plainText = cmd.replace(/["'\\`^]/g, "");
-  if (VAR_SETTERS.test(plainText.replace(/\$[A-Za-z_][A-Za-z0-9_]*/g, ""))) return false;
-  const uses = new RegExp(`\\$\\{?${name}\\b`, "gi");
-  return !new RegExp(`\\b${name}\\b`, "i").test(plainText.replace(uses, ""));
 }
 
 /** [name, value] of each assignment a segment makes: `A=1 cmd`, `export A=1`, PowerShell `$env:A = 1`. */
@@ -260,11 +244,16 @@ function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand):
     const candidates = wrapped ? toks.slice(1) : toks.slice(0, 1);
     // `$env:X = 1` assigns in PowerShell; `& $env:X i evil` runs whatever $env:X names.
     const envAssignment = (k: number) => /^\$env:[A-Za-z_][A-Za-z0-9_]*=/i.test(toks[first + k] as string) || (toks[first + k + 1] ?? "").startsWith("=");
-    const named = candidates.find((t, k) => EXPANSION.test(t) && !fixedPath(t, cmd) && !(/^\$env:/i.test(t) && envAssignment(k)));
+    const named = candidates.find((t, k) => EXPANSION.test(t) && !(/^\$env:/i.test(t) && envAssignment(k)));
     if (named !== undefined) {
       out.concerns.push(`runs a command named by a variable (${clean(named)}), so Safehop cannot see which program it is`);
     }
-    const assigned = assignedValues(segment.match(QUOTED_WORD) ?? []).find(([, value]) => mentionsPm(value.replace(/["']|\\(?=.)|`(?=.)/g, "")));
+    // Unquoted as the shell would (`export P"M"=npm`), read once keeping backslashes as path separators
+    // (`C:\nodejs\npm.cmd`) and once with escapes removed (`n\pm`).
+    const quoted = segment.match(QUOTED_WORD) ?? [];
+    const assigned = [(t: string) => t.replace(/["']/g, ""), (t: string) => t.replace(/["']|\\(?=.)|`(?=.)/g, "")]
+      .flatMap((dequote) => assignedValues(quoted.map(dequote)))
+      .find(([, value]) => mentionsPm(value));
     if (assigned !== undefined) {
       out.concerns.push(`assigns ${clean(assigned[0])} a value that names a package manager, which a later command could run`);
     }
