@@ -4,6 +4,46 @@ import { AGE_WARN_HOURS } from "./signals.js";
 
 type Resolved = { version: string } | { unpublished: string };
 const LOOSE = { loose: true } as const;
+const own = (o: object, k: string) => Object.hasOwn(o, k);
+
+/** Dist-tag, exact or unpublished version; null for a range that cannot match; undefined to resolve a range. */
+function resolveFixed(p: Packument, range: string): Resolved | null | undefined {
+  const tagged = own(p["dist-tags"], range) ? p["dist-tags"][range] : undefined;
+  if (tagged && own(p.versions, tagged)) return { version: tagged };
+  if (own(p.versions, range)) return { version: range };
+  if (semver.valid(range) && own(p.time, range)) return { unpublished: range };
+  if (semver.validRange(range) === null) return null;
+  return undefined;
+}
+
+/** The pieces of npm-pick-manifest's range resolution, with the npm-version check left to the caller. */
+function picker(p: Packument, range: string, nodeVersion: string) {
+  const live = (v: string) => !p.versions[v]?.deprecated;
+  const nodeOk = (v: string) => {
+    const want = p.versions[v]?.engines?.node;
+    return !want || semver.satisfies(nodeVersion, want, { includePrerelease: true });
+  };
+  const npmRange = (v: string) => p.versions[v]?.engines?.npm;
+  const latest = own(p["dist-tags"], "latest") ? p["dist-tags"].latest : undefined;
+  const latestFits =
+    latest && own(p.versions, latest) && live(latest) && nodeOk(latest) && (range.trim() === "*" || semver.satisfies(latest, range, LOOSE))
+      ? latest
+      : undefined;
+  const matching = Object.keys(p.versions).filter((v) => semver.satisfies(v, range, LOOSE));
+  /** npm's preference: engine-ok and live, then engine-ok, then live, then the higher version. */
+  const better = (a: string, engA: boolean, b: string, engB: boolean) => {
+    const ka = [live(a) && engA, engA, live(a)];
+    const kb = [live(b) && engB, engB, live(b)];
+    for (let i = 0; i < 3; i++) if (ka[i] !== kb[i]) return ka[i] === true;
+    return semver.gt(a, b, LOOSE);
+  };
+  const best = (eng: (v: string) => boolean) => {
+    let top: string | undefined;
+    for (const v of matching) if (top === undefined || better(v, eng(v), top, eng(top))) top = v;
+    return top;
+  };
+  return { nodeOk, npmRange, latest, latestFits, matching, better, best };
+}
 
 /**
  * Picks the version npm would install (npm-pick-manifest order): dist-tag, exact, then `latest` if the
@@ -18,40 +58,41 @@ export function resolveVersion(
   nodeVersion: string = process.versions.node,
   npmEnginesOk = true,
 ): Resolved | null {
-  const own = (o: object, k: string) => Object.hasOwn(o, k);
-  const tagged = own(p["dist-tags"], range) ? p["dist-tags"][range] : undefined;
-  if (tagged && own(p.versions, tagged)) return { version: tagged };
-  if (own(p.versions, range)) return { version: range };
-  if (semver.valid(range) && own(p.time, range)) return { unpublished: range };
-  if (semver.validRange(range) === null) return null;
-  const live = (v: string) => !p.versions[v]?.deprecated;
-  const engineOk = (v: string) => {
-    const engines = p.versions[v]?.engines;
-    const nodeOk = !engines?.node || semver.satisfies(nodeVersion, engines.node, { includePrerelease: true });
-    return nodeOk && (!engines?.npm || npmEnginesOk);
-  };
-  const latest = own(p["dist-tags"], "latest") ? p["dist-tags"].latest : undefined;
-  if (latest && own(p.versions, latest) && live(latest) && engineOk(latest) && (range.trim() === "*" || semver.satisfies(latest, range, LOOSE))) {
-    return { version: latest };
-  }
-  const all = Object.keys(p.versions);
-  const pick = (keep: (v: string) => boolean) => semver.maxSatisfying(all.filter(keep), range, LOOSE);
-  const best =
-    pick((v) => engineOk(v) && live(v)) ?? pick(engineOk) ?? pick(live) ?? pick(() => true);
-  return best ? { version: best } : null;
+  const fixed = resolveFixed(p, range);
+  if (fixed !== undefined) return fixed;
+  const k = picker(p, range, nodeVersion);
+  const eng = (v: string) => k.nodeOk(v) && (!k.npmRange(v) || npmEnginesOk);
+  if (k.latestFits && eng(k.latestFits)) return { version: k.latestFits };
+  const top = k.best(eng);
+  return top === undefined ? null : { version: top };
 }
 
 /**
- * Every distinct version npm could install for `range`. The npm version running the install is not
- * known, so both extremes of engines.npm are resolved; callers check each and keep the worst.
+ * Every distinct version an install of `range` could get. The npm version is unknown, so each version
+ * declaring engines.npm counts as a pick if satisfying its range alone would make npm choose it. For a
+ * bare name (`*`) the latest tag is added too: pnpm, yarn and bun install it even where npm skips it.
  */
 export function resolveCandidates(p: Packument, range: string, nodeVersion: string = process.versions.node): Resolved[] {
-  const out: Resolved[] = [];
-  for (const npmOk of [true, false]) {
-    const r = resolveVersion(p, range, nodeVersion, npmOk);
-    if (r && !out.some((x) => JSON.stringify(x) === JSON.stringify(r))) out.push(r);
+  const fixed = resolveFixed(p, range);
+  if (fixed !== undefined) return fixed ? [fixed] : [];
+  const k = picker(p, range, nodeVersion);
+  const out: string[] = [];
+  const add = (v: string | undefined) => {
+    if (v !== undefined && !out.includes(v)) out.push(v);
+  };
+  if (k.latestFits && !k.npmRange(k.latestFits)) {
+    add(k.latestFits);
+  } else {
+    add(k.latestFits);
+    const engBase = (v: string) => k.nodeOk(v) && !k.npmRange(v);
+    const base = k.best(engBase);
+    add(base);
+    if (base !== undefined) {
+      for (const v of k.matching) if (k.npmRange(v) && k.nodeOk(v) && k.better(v, true, base, engBase(base))) add(v);
+    }
   }
-  return out;
+  if (range.trim() === "*" && k.latest && own(p.versions, k.latest)) add(k.latest);
+  return out.map((version) => ({ version }));
 }
 
 /** The highest lower version, whatever its age; prereleases only when no stable lower version exists. */

@@ -75,6 +75,26 @@ describe("resolveVersion", () => {
     expect(resolveCandidates(p, "9.9.9", "22.0.0")).toEqual([]);
   });
 
+  it("finds every pick when versions declare different engines.npm ranges", () => {
+    const q: Packument = {
+      ...p,
+      versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), engines: { npm: ">=10 <11" } }, "1.4.0": { ...v("1.4.0"), engines: { npm: ">=11" } } },
+    };
+    const got = resolveCandidates(q, "^1.3.0", "22.0.0");
+    expect(got).toHaveLength(2);
+    expect(got).toEqual(expect.arrayContaining([{ version: "1.3.0" }, { version: "1.4.0" }]));
+  });
+
+  it("adds the latest tag for a bare name, which pnpm, yarn and bun install even when npm skips it", () => {
+    const q: Packument = { ...p, "dist-tags": { latest: "1.3.0" }, versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), deprecated: "pwned" } } };
+    expect(resolveCandidates(q, "*", "22.0.0")).toEqual(expect.arrayContaining([{ version: "1.2.0" }, { version: "1.3.0" }]));
+    expect(resolveCandidates(q, "^1.0.0", "22.0.0")).toEqual([{ version: "1.2.0" }]);
+  });
+
+  it("stays a single pick when latest fits and has no engines.npm", () => {
+    expect(resolveCandidates(p, "*", "22.0.0")).toEqual([{ version: "1.2.0" }]);
+  });
+
   it("resolves an exact version", () => {
     expect(resolveVersion(p, "1.1.0")).toEqual({ version: "1.1.0" });
   });

@@ -81,12 +81,13 @@ export function publisherChange({ p, version, prev }: SignalContext): Signal | n
   return warn("publisher-change", `${clean(version)} was published by "${clean(publisher)}", who published none of the previous ${recent.length} versions (${list([...new Set(recent)])})`);
 }
 
-/** Every dependency npm installs automatically: regular, optional, and peers not marked optional. */
-function installedDeps(v: PackumentVersion | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  const peers = Object.entries(v?.peerDependencies ?? {}).filter(([d]) => !v?.peerDependenciesMeta?.[d]?.optional);
-  for (const [d, range] of [...peers, ...Object.entries(v?.optionalDependencies ?? {}), ...Object.entries(v?.dependencies ?? {})]) {
-    Object.defineProperty(out, d, { value: range, enumerable: true, configurable: true, writable: true });
+/** Every spec npm could install per name: regular, optional, and peers not marked optional. */
+function installedDeps(v: PackumentVersion | undefined): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const meta = v?.peerDependenciesMeta ?? {};
+  const peers = Object.entries(v?.peerDependencies ?? {}).filter(([d]) => !(Object.hasOwn(meta, d) && meta[d]?.optional));
+  for (const [d, spec] of [...peers, ...Object.entries(v?.dependencies ?? {}), ...Object.entries(v?.optionalDependencies ?? {})]) {
+    out.set(d, [...(out.get(d) ?? []), spec]);
   }
   return out;
 }
@@ -95,14 +96,16 @@ export function newDependency({ p, version, prev }: SignalContext): Signal | nul
   if (!prev) return null;
   const before = installedDeps(p.versions[prev]);
   const now = installedDeps(p.versions[version]);
-  const added = Object.keys(now).filter((d) => !Object.hasOwn(before, d));
-  const moved = Object.keys(now).filter(
-    (d) => Object.hasOwn(before, d) && now[d] !== before[d] && !isRegistryRange(now[d] ?? ""),
-  );
+  const added = [...now.keys()].filter((d) => !before.has(d));
+  const moved = [...now.entries()].flatMap(([d, specs]) => {
+    const old = before.get(d);
+    const swapped = old && specs.find((s) => !old.includes(s) && !isRegistryRange(s));
+    return swapped === undefined ? [] : [`${clean(d)} to "${clean(swapped)}"`];
+  });
   if (added.length === 0 && moved.length === 0) return null;
   const parts = [
     ...(added.length ? [`adds ${added.length === 1 ? "a dependency" : "dependencies"} not in ${clean(prev)}: ${list(added)}`] : []),
-    ...(moved.length ? [`changes the source of ${list(moved.map((d) => `${clean(d)} to "${clean(now[d] ?? "")}"`))}`] : []),
+    ...(moved.length ? [`changes the source of ${list(moved)}`] : []),
   ];
   return warn("new-dependency", `${clean(version)} ${parts.join("; ")}`);
 }
