@@ -159,3 +159,61 @@ describe("parseBash, review fixes round 2", () => {
     },
   );
 });
+
+describe("parseBash, review fixes round 3", () => {
+  const first = async (c: string) => (await parseBash(c)).pipelines[0]?.[0]?.words[0];
+
+  it("treats a bracket glob split across quoted parts as dynamic", async () => {
+    // sh-syntax refuses `np[m""]` outright, which asks; any form it does parse must give a dynamic word.
+    for (const c of [`np[m""] i evil`, `np[m]"" i evil`, `n"p"[m] i evil`]) {
+      const script = await parseBash(c);
+      expect(script.concerns.length > 0 || script.pipelines[0]?.[0]?.words[0]?.kind === "dynamic").toBe(true);
+    }
+    expect((await first(`n"p"[m""] i evil`))?.kind).toBe("dynamic");
+    expect(await first("[ -f x ]")).toEqual({ kind: "literal", value: "[" });
+  });
+
+  it.each([
+    ["builtin declare -n r='a[$(npm i evil)]'; echo $r"],
+    ["command export PM=npm"],
+    [`"export" PM=npm`],
+  ])("asks on a declaration builtin run as a plain command: %j", async (c) => {
+    expect((await parseBash(c)).concerns.join()).toMatch(/declares variables/);
+  });
+
+  it.each([
+    ["f=-v; printf $f 'a[$(npm i evil)]' x"],
+    ["o=-v; [ $o 'a[$(npm i evil)]' ]"],
+    ["p=printf; builtin $p -v 'a[$(npm i evil)]' x"],
+  ])("treats a dynamic option word as a possible variable-name flag: %j", async (c) => {
+    expect((await parseBash(c)).concerns.join()).toMatch(/evaluates/);
+  });
+
+  it.each([
+    ["x='a[$1'; y=${x/1/(npm i evil)]}; (( y ))"],
+    ["printf -v x 'a[\\x24(npm i evil)]'; (( x ))"],
+    ["x=$(echo YVskKG5wbSBpIGV2aWwpXQ== | base64 -d); (( x ))"],
+    ["read -r x < <(echo payload); (( x ))"],
+  ])("treats any $, backslash or substitution output as possible code where text is evaluated: %j", async (c) => {
+    expect((await parseBash(c)).concerns.join()).toMatch(/evaluates/);
+  });
+
+  it.each([
+    ["PS4='$(npm i evil)' bash -xc true"],
+    ["env BASH_ENV=/tmp/x bash -c true"],
+    ["export PROMPT_COMMAND='npm i evil'"],
+    ["read PS4 <<< x; set -x"],
+    ["for ENV in /tmp/x; do sh -c true; done"],
+  ])("asks when a variable that makes bash run code is set: %j", async (c) => {
+    expect((await parseBash(c)).concerns.join()).toMatch(/run code/);
+  });
+
+  it.each([
+    ["while read -r line; do echo \"$line\"; done < <(git ls-files)"],
+    ["for ((i=0; i<3; i++)); do echo $i; done"],
+    ["[ -f \"$x\" ] && echo ok"],
+    ["grep -r TODO src"],
+  ])("stays quiet on %j", async (c) => {
+    expect((await parseBash(c)).concerns).toEqual([]);
+  });
+});

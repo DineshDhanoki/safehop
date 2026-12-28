@@ -33,6 +33,12 @@ type Node = any;
 
 const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 200);
 
+// Variables whose value bash runs as code or uses to source a file: prompts (expanded with command substitution),
+// startup files for child shells, exported functions and shell options (xtrace prints PS4).
+const CODE_VARS = /^(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH_FUNC_.*)$/;
+const DECLARATIONS = new Set(["declare", "typeset", "local", "readonly", "export"]);
+const NAME_TAKERS = new Set(["read", "mapfile", "readarray", "unset", "wait", "getopts"]);
+
 /** Parses a command the way bash reads it. Never throws; anything not understood becomes a concern. */
 export async function parseBash(cmd: string): Promise<ShellScript> {
   let file: Node;
@@ -66,7 +72,13 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     redirects: Redirect[];
   }
 
-  const addAssign = (name: string, value: Word) => pipelines.push([{ words: [], assigns: [{ name, value }], redirects: [] }]);
+  const checkName = (name: string) => {
+    if (CODE_VARS.test(name)) concerns.add(`sets ${clean(name)}, which can make bash run code from its value or a file`);
+  };
+  const addAssign = (name: string, value: Word) => {
+    checkName(name);
+    pipelines.push([{ words: [], assigns: [{ name, value }], redirects: [] }]);
+  };
 
   // Walks any subtree for nested statements (command substitutions, function bodies, loops, ...).
   const visit = (n: Node, ctx?: Context): void => {
@@ -78,6 +90,11 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
         return stmt(n, ctx);
       case "Word":
         scanText(n);
+        break;
+      case "CmdSubst":
+      case "ProcSubst":
+        // Its output is unknown text (`$(echo ... | base64 -d)`), which could decode to a command substitution.
+        codeText = true;
         break;
       case "ArithmCmd":
       case "ArithmExp":
@@ -131,6 +148,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     } else if (c.type === "CallExpr") {
       const words = (c.args ?? []).map(word);
       if (takesVariableName(words)) evaluates = true;
+      const p = program(words);
+      if (p?.prog && DECLARATIONS.has(p.prog)) concerns.add(`declares variables in a form Safehop does not read (${p.prog} run as a plain command)`);
+      for (const w of words) if (w.kind === "literal" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.value)) checkName(w.value.slice(0, w.value.indexOf("=")));
+      if (p?.prog && (NAME_TAKERS.has(p.prog) || p.prog === "printf")) for (const a of p.rest) if (a !== undefined) checkName(a);
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
       visit(c.args, ctx);
@@ -140,7 +161,8 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       const named: Assign[] = [];
       for (const a of c.args ?? []) {
         if (!allowed(a)) continue;
-        if (a.name) named.push({ name: a.name.value, value: a.value ? word(a.value) : a.array ? dynamic(text(a.array)) : literal("") });
+        if (a.name) checkName(a.name.value);
+        if (a.name) named.push({ name: a.name.value, value: a.value ? word(a.value, true) : a.array ? dynamic(text(a.array)) : literal("") });
         else if (a.value) {
           const w = word(a.value);
           if (w.kind === "literal" && w.value.startsWith("-")) {
@@ -160,28 +182,40 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     visit(s.redirs, ctx);
   };
 
-  // Builtins that take a variable name, which bash evaluates like a subscript. `builtin`/`command` are skipped.
-  const takesVariableName = (words: Word[]): boolean => {
+  // The program a command runs, after `builtin`/`command` and their flags: null when it is dynamic, undefined
+  // when the command runs none. `rest` holds its arguments, undefined where dynamic.
+  const program = (words: Word[]): { prog: string | null; rest: (string | undefined)[] } | undefined => {
     const lit = words.map((w) => (w.kind === "literal" ? w.value : undefined));
     let i = 0;
     while (lit[i] === "builtin" || lit[i] === "command") {
       i++;
       while (lit[i]?.startsWith("-")) i++;
     }
-    const prog = lit[i];
-    const rest = lit.slice(i + 1);
-    if (prog === undefined) return false;
-    if (["read", "mapfile", "readarray", "unset", "wait", "let", "getopts"].includes(prog)) return true;
-    if (prog === "printf") return rest.some((a) => a !== undefined && /^-[a-zA-Z]*v/.test(a));
-    if (prog === "test" || prog === "[") return rest.some((a) => a === "-v" || a === "-R");
+    if (i >= words.length) return undefined;
+    return { prog: lit[i] ?? null, rest: lit.slice(i + 1) };
+  };
+
+  // Builtins that take a variable name, which bash evaluates like a subscript. A dynamic word could be the
+  // program or the flag that makes an argument a name, so it counts. A literal plain name (`read -r line`)
+  // evaluates nothing.
+  const takesVariableName = (words: Word[]): boolean => {
+    const p = program(words);
+    if (p === undefined) return false;
+    const { prog, rest } = p;
+    if (prog === null) return true;
+    const risky = rest.some((a) => a === undefined || a.includes("["));
+    if (prog === "let") return true;
+    if (NAME_TAKERS.has(prog)) return risky;
+    if (prog === "printf") return rest[0] === undefined || (rest.some((a) => a !== undefined && /^-[a-zA-Z]*v/.test(a)) && risky);
+    if (prog === "test" || prog === "[") return rest.some((a) => a === undefined || a === "-v" || a === "-R");
     return false;
   };
 
-  // Marks text that could decode to a command substitution: `$(` or a backtick after quote removal, a `$` at
-  // the end (the `(` can come from another value), a `$` next to an expansion, or `$'...'` with escapes.
+  // Marks text that could become a command substitution once evaluated: any `$`, backtick or backslash after
+  // quote removal (the `(` can come from another value or a transforming expansion; printf decodes escapes),
+  // or `$'...'` with escapes.
   const scanText = (w: Node): void => {
     let s = "";
-    let expansion = false;
     const lit = (v: string) => v.replace(/\\(\n|[\s\S])/g, (_m: string, c: string) => (c === "\n" ? "" : c));
     for (const p of w.parts ?? []) {
       if (p.type === "Lit") s += lit(p.value);
@@ -189,13 +223,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
         if (p.dollar && p.value.includes("\\")) codeText = true;
         s += p.value;
       } else if (p.type === "DblQuoted") {
-        for (const q of p.parts ?? []) {
-          if (q.type === "Lit") s += lit(q.value);
-          else expansion = true;
-        }
-      } else expansion = true;
+        for (const q of p.parts ?? []) if (q.type === "Lit") s += lit(q.value);
+      }
     }
-    if (/\$\(|`/.test(s) || s.endsWith("$") || (expansion && s.includes("$"))) codeText = true;
+    if (/[$`\\]/.test(s)) codeText = true;
   };
 
   const assigns = (list: Node[] | null): Assign[] =>
@@ -204,7 +235,8 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
         concerns.add("assigns a variable Safehop cannot name");
         return [];
       }
-      return [{ name: a.name.value, value: a.value ? word(a.value) : a.array ? dynamic(text(a.array)) : literal("") }];
+      checkName(a.name.value);
+      return [{ name: a.name.value, value: a.value ? word(a.value, true) : a.array ? dynamic(text(a.array)) : literal("") }];
     });
 
   const redirect = (r: Node): Redirect => {
@@ -222,10 +254,12 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     return literal(quoted ? raw : raw.replace(/\\([$`\\\n])/g, (_m: string, c: string) => (c === "\n" ? "" : c)));
   };
 
-  const word = (w: Node): Word => {
+  const word = (w: Node, assigned = false): Word => {
+    const parts = w.parts ?? [];
+    if (parts.length === 1 && parts[0].type === "Lit" && parts[0].value === "[") return literal("[");
     let out = "";
-    for (const [i, p] of (w.parts ?? []).entries()) {
-      const v = part(p, i === 0);
+    for (const [i, p] of parts.entries()) {
+      const v = part(p, i === 0, assigned);
       if (v === null) return dynamic(text(w));
       out += v;
     }
@@ -233,10 +267,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   };
 
   // A part's literal value, or null when it is only known at run time.
-  const part = (p: Node, first: boolean): string | null => {
+  const part = (p: Node, first: boolean, assigned: boolean): string | null => {
     switch (p.type) {
       case "Lit":
-        return unquotedLit(p.value, first);
+        return unquotedLit(p.value, first, assigned);
       case "SglQuoted":
         return p.dollar && p.value.includes("\\") ? null : p.value;
       case "DblQuoted": {
@@ -253,7 +287,9 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     }
   };
 
-  const unquotedLit = (v: string, first: boolean): string | null => {
+  // Any unescaped `[` can open a bracket glob whose `]` sits in a later, quoted part (`np[m""]`), so it is
+  // dynamic, except in an assignment value, which bash never globs.
+  const unquotedLit = (v: string, first: boolean, assigned: boolean): string | null => {
     if (first && v.startsWith("~")) return null;
     let s = "";
     for (let i = 0; i < v.length; i++) {
@@ -261,7 +297,7 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       if (ch === "\\") {
         const next = v[++i];
         if (next !== undefined && next !== "\n") s += next;
-      } else if ("*?{".includes(ch) || (ch === "[" && v.includes("]", i + 1))) {
+      } else if ("*?{".includes(ch) || (ch === "[" && !assigned)) {
         return null;
       } else s += ch;
     }
