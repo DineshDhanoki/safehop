@@ -173,10 +173,14 @@ export function parseInstallCommand(cmd: string): ParsedCommand {
   // escaped backslash before it, and on whether it ends a comment. Read it both ways and keep everything found.
   const joined = text.replace(/\\\n/g, "").replace(/`\n/g, "");
   const broken = text.replace(/\\\n/g, "\n").replace(/`\n/g, "\n");
-  const a = parseText(joined, cmd);
-  if (broken === joined) return a;
-  const b = parseText(broken, cmd);
-  return { specs: [...new Set([...a.specs, ...b.specs])], concerns: [...new Set([...a.concerns, ...b.concerns])] };
+  // Each shell's own rule, line by line: an odd run of `\` (bash) or backticks (PowerShell) continues the line,
+  // an even run is literal and the newline ends it. Mixed lines defeat both all-or-nothing readings above.
+  const bash = text.replace(/(\\+)\n/g, (m, run: string) => (run.length % 2 ? run.slice(1) : m));
+  const powershell = text.replace(/(`+)\n/g, (m, run: string) => (run.length % 2 ? run.slice(1) : m));
+  const results = [...new Set([joined, broken, bash, powershell])].map((r) => parseText(r, cmd));
+  // A reading that keeps the other shell's continuation character leaves it as a word (`\`); no package has that name.
+  const specs = results.flatMap((r) => r.specs).filter((spec) => !/^[\\`]+$/.test(spec));
+  return { specs: [...new Set(specs)], concerns: [...new Set(results.flatMap((r) => r.concerns))] };
 }
 
 function parseText(joined: string, cmd: string): ParsedCommand {

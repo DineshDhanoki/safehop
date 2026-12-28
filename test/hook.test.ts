@@ -593,3 +593,23 @@ describe("final review fixes, round 5", () => {
     expect(concerns(`git commit -m "PM=npm"`)).toBe("");
   });
 });
+
+describe("final review fixes, round 6", () => {
+  const checked = (cmd: string) => {
+    const r = parseInstallCommand(cmd);
+    return r.specs.includes("evil") || r.concerns.length > 0;
+  };
+
+  it.each([
+    // bash: `\\` is a literal backslash (the newline ends the line); `\` alone continues it.
+    ["echo foo\\\\\nnpm \\\ni evil"],
+    // PowerShell: a doubled backtick is a literal backtick; a single one continues the line.
+    ["Write-Output foo``\nnpm `\ni evil"],
+  ])("reads each line break by the shell's own rule: %j", (cmd) => {
+    expect(checked(cmd)).toBe(true);
+  });
+
+  it("keeps a plain continuation quiet", () => {
+    expect(parseInstallCommand("npm i left-pad \\\n  zod")).toEqual({ specs: ["left-pad", "zod"], concerns: [] });
+  });
+});
