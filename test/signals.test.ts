@@ -9,6 +9,7 @@ import {
   sizeJump,
   youngVersion,
   type SignalContext,
+  clean,
 } from "../src/fixsafety/signals.js";
 import type { Packument, PackumentVersion } from "../src/types.js";
 
@@ -136,6 +137,15 @@ describe("newDependency", () => {
     const msg = newDependency(ctx(p, "1.0.1", "1.0.0"))?.message ?? "";
     expect(msg).not.toMatch(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/);
     expect(msg.length).toBeLessThan(250);
+  });
+  it("strips invisible Unicode tag characters and variation selectors", () => {
+    const hidden = "dep" + String.fromCodePoint(0xe0069, 0xe0067, 0xe006e) + "️" + " ";
+    expect(clean(hidden)).toBe("dep");
+  });
+  it("truncates by code point without splitting surrogate pairs", () => {
+    const out = clean("😀".repeat(150));
+    expect([...out].length).toBe(101);
+    expect(out).not.toMatch(/[\ud800-\udfff](?![\udc00-\udfff])/u);
   });
   it("is quiet when the dependency list did not grow", () => {
     const p = pkg({ "1.0.0": { dependencies: { a: "1" } }, "1.0.1": { dependencies: { a: "2" } } }, {});

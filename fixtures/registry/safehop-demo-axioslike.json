@@ -1,0 +1,66 @@
+{
+  "name": "safehop-demo-axioslike",
+  "dist-tags": {
+    "latest": "1.1.1"
+  },
+  "versions": {
+    "1.0.0": {
+      "name": "safehop-demo-axioslike",
+      "version": "1.0.0",
+      "_npmUser": {
+        "name": "maintainer"
+      },
+      "dependencies": {
+        "follow-redirects": "^1.15.0"
+      },
+      "dist": {
+        "unpackedSize": 400000,
+        "attestations": {
+          "url": "https://registry.npmjs.org/-/npm/v1/attestations/x",
+          "provenance": {
+            "predicateType": "https://slsa.dev/provenance/v1"
+          }
+        }
+      }
+    },
+    "1.1.0": {
+      "name": "safehop-demo-axioslike",
+      "version": "1.1.0",
+      "_npmUser": {
+        "name": "maintainer"
+      },
+      "dependencies": {
+        "follow-redirects": "^1.15.0"
+      },
+      "dist": {
+        "unpackedSize": 410000,
+        "attestations": {
+          "url": "https://registry.npmjs.org/-/npm/v1/attestations/x",
+          "provenance": {
+            "predicateType": "https://slsa.dev/provenance/v1"
+          }
+        }
+      }
+    },
+    "1.1.1": {
+      "name": "safehop-demo-axioslike",
+      "version": "1.1.1",
+      "_npmUser": {
+        "name": "maintainer"
+      },
+      "dependencies": {
+        "follow-redirects": "^1.15.0",
+        "plain-crypto-js": "^4.2.1"
+      },
+      "dist": {
+        "unpackedSize": 412000
+      }
+    }
+  },
+  "time": {
+    "created": "2025-06-01T00:00:00.000Z",
+    "1.0.0": "2025-06-01T00:00:00.000Z",
+    "1.1.0": "2026-11-01T00:00:00.000Z",
+    "1.1.1": "2026-12-28T10:00:00.000Z"
+  }
+}

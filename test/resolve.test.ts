@@ -43,6 +43,16 @@ describe("resolveVersion", () => {
     expect(resolveVersion(q, "^1.4.0")).toEqual({ version: "1.4.0" });
   });
 
+  it("prefers versions whose engines.node fits the running Node, like npm", () => {
+    const q: Packument = {
+      ...p,
+      "dist-tags": { latest: "1.3.0" },
+      versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), engines: { node: ">=99" } } },
+    };
+    expect(resolveVersion(q, "^1.0.0", "22.0.0")).toEqual({ version: "1.2.0" });
+    expect(resolveVersion(q, "^1.0.0", "99.1.0")).toEqual({ version: "1.3.0" });
+  });
+
   it("resolves an exact version", () => {
     expect(resolveVersion(p, "1.1.0")).toEqual({ version: "1.1.0" });
   });

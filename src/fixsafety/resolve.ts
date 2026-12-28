@@ -2,8 +2,16 @@ import semver from "semver";
 import type { Packument } from "../types.js";
 import { AGE_WARN_HOURS } from "./signals.js";
 
-/** Picks the version npm would install: dist-tag, exact, then `latest` if it satisfies the range, then the highest match. */
-export function resolveVersion(p: Packument, range: string): { version: string } | { unpublished: string } | null {
+/**
+ * Picks the version npm would install (npm-pick-manifest order): dist-tag, exact, then `latest` if it
+ * satisfies the range and is live and engine-compatible, then the highest match preferring
+ * engine-compatible + live, then engine-compatible, then live, then any.
+ */
+export function resolveVersion(
+  p: Packument,
+  range: string,
+  nodeVersion: string = process.versions.node,
+): { version: string } | { unpublished: string } | null {
   const own = (o: object, k: string) => Object.hasOwn(o, k);
   const tagged = own(p["dist-tags"], range) ? p["dist-tags"][range] : undefined;
   if (tagged && own(p.versions, tagged)) return { version: tagged };
@@ -11,10 +19,18 @@ export function resolveVersion(p: Packument, range: string): { version: string }
   if (semver.valid(range) && own(p.time, range)) return { unpublished: range };
   if (semver.validRange(range) === null) return null;
   const live = (v: string) => !p.versions[v]?.deprecated;
+  const engineOk = (v: string) => {
+    const want = p.versions[v]?.engines?.node;
+    return !want || semver.validRange(want) === null || semver.satisfies(nodeVersion, want);
+  };
   const latest = p["dist-tags"].latest;
-  if (latest && own(p.versions, latest) && live(latest) && semver.satisfies(latest, range)) return { version: latest };
+  if (latest && own(p.versions, latest) && live(latest) && engineOk(latest) && semver.satisfies(latest, range)) {
+    return { version: latest };
+  }
   const all = Object.keys(p.versions);
-  const best = semver.maxSatisfying(all.filter(live), range) ?? semver.maxSatisfying(all, range);
+  const pick = (keep: (v: string) => boolean) => semver.maxSatisfying(all.filter(keep), range);
+  const best =
+    pick((v) => engineOk(v) && live(v)) ?? pick(engineOk) ?? pick(live) ?? pick(() => true);
   return best ? { version: best } : null;
 }
 

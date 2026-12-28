@@ -26,6 +26,7 @@ for (const v of keep) {
     ...(src.dependencies && { dependencies: src.dependencies }),
     ...(src._npmUser && { _npmUser: { name: src._npmUser.name } }),
     ...(src.deprecated && { deprecated: src.deprecated }),
+    ...(src.engines?.node && { engines: { node: src.engines.node } }),
     dist: {
       ...(src.dist?.unpackedSize !== undefined && { unpackedSize: src.dist.unpackedSize }),
       ...(src.dist?.attestations !== undefined && { attestations: src.dist.attestations }),

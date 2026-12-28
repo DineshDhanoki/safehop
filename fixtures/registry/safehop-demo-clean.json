@@ -1,0 +1,52 @@
+{
+  "name": "safehop-demo-clean",
+  "dist-tags": {
+    "latest": "2.1.0"
+  },
+  "versions": {
+    "2.0.0": {
+      "name": "safehop-demo-clean",
+      "version": "2.0.0",
+      "_npmUser": {
+        "name": "maintainer"
+      },
+      "dependencies": {
+        "tslib": "^2.6.0"
+      },
+      "dist": {
+        "unpackedSize": 80000,
+        "attestations": {
+          "url": "https://registry.npmjs.org/-/npm/v1/attestations/x",
+          "provenance": {
+            "predicateType": "https://slsa.dev/provenance/v1"
+          }
+        }
+      }
+    },
+    "2.1.0": {
+      "name": "safehop-demo-clean",
+      "version": "2.1.0",
+      "_npmUser": {
+        "name": "maintainer"
+      },
+      "dependencies": {
+        "tslib": "^2.6.0"
+      },
+      "dist": {
+        "unpackedSize": 82000,
+        "attestations": {
+          "url": "https://registry.npmjs.org/-/npm/v1/attestations/x",
+          "provenance": {
+            "predicateType": "https://slsa.dev/provenance/v1"
+          }
+        }
+      }
+    }
+  },
+  "time": {
+    "created": "2025-01-10T00:00:00.000Z",
+    "2.0.0": "2025-01-10T00:00:00.000Z",
+    "2.1.0": "2026-11-28T00:00:00.000Z",
+    "2.0.1": "2025-02-01T00:00:00.000Z"
+  }
+}

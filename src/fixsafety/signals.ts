@@ -22,13 +22,14 @@ const hoursSince = (iso: string | undefined, now: Date) =>
   iso === undefined || Number.isNaN(Date.parse(iso)) ? null : (now.getTime() - Date.parse(iso)) / 3_600_000;
 
 const MAX_VALUE_CHARS = 100;
-// C0/C1 controls (incl. ESC for ANSI), zero-width and bidi/format characters.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+// Controls, format chars (bidi, zero-width, Unicode tags), line/paragraph separators, unassigned,
+// surrogates and other default-ignorable code points (variation selectors).
+const UNSAFE = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 /** Registry text (names, specifiers, publishers) is attacker-controlled and reaches terminals and AI agents. */
 export function clean(value: string): string {
-  const s = value.replace(UNSAFE, "");
-  return s.length > MAX_VALUE_CHARS ? `${s.slice(0, MAX_VALUE_CHARS)}…` : s;
+  const chars = [...value.replace(UNSAFE, "")];
+  return chars.length > MAX_VALUE_CHARS ? `${chars.slice(0, MAX_VALUE_CHARS).join("")}…` : chars.join("");
 }
 
 const MAX_LIST = 10;
