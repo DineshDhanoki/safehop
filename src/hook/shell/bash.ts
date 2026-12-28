@@ -1,4 +1,4 @@
-import { BinCmdOperator, LangVariant, parse, RedirOperator } from "sh-syntax";
+import { BinCmdOperator, BinTestOperator, LangVariant, ParExpOperator, parse, RedirOperator, UnTestOperator } from "sh-syntax";
 import { dynamic, literal, type Assign, type Redirect, type ShellScript, type SimpleCommand, type Word } from "./types.js";
 
 // Node types whose meaning Safehop reads. Anything else asks.
@@ -52,28 +52,85 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     return false;
   };
 
+  // Arithmetic evaluates array subscripts inside variable values and quoted text, and a subscript can hold a
+  // command substitution: `x='a[$(npm i evil)]'; (( x ))` runs it. So arithmetic anywhere plus such text
+  // anywhere asks.
+  let arithmetic = false;
+  let codeText = false;
+
+  // A pipeline or redirect that a compound command passes on to every command inside it.
+  interface Context {
+    pipeline: SimpleCommand[];
+    redirects: Redirect[];
+  }
+
+  const addAssign = (name: string, value: Word) => pipelines.push([{ words: [], assigns: [{ name, value }], redirects: [] }]);
+
   // Walks any subtree for nested statements (command substitutions, function bodies, loops, ...).
-  const visit = (n: Node): void => {
+  const visit = (n: Node, ctx?: Context): void => {
     if (n === null || typeof n !== "object") return;
-    if (Array.isArray(n)) return n.forEach(visit);
+    if (Array.isArray(n)) return n.forEach((x) => visit(x, ctx));
     if (!allowed(n)) return;
-    if (n.type === "Stmt") return stmt(n);
-    for (const v of Object.values(n)) if (v !== null && typeof v === "object") visit(v);
+    switch (n.type) {
+      case "Stmt":
+        return stmt(n, ctx);
+      case "CmdSubst":
+      case "ProcSubst":
+        ctx = undefined;
+        break;
+      case "Lit":
+      case "SglQuoted":
+        if (/\$\(|`/.test(n.value)) codeText = true;
+        break;
+      case "ArithmCmd":
+      case "ArithmExp":
+      case "LetClause":
+      case "CStyleLoop":
+        arithmetic = true;
+        break;
+      case "BinaryTest":
+        if (n.op >= BinTestOperator.TsEql && n.op <= BinTestOperator.TsGtr) arithmetic = true;
+        break;
+      case "UnaryTest":
+        if (n.op === UnTestOperator.TsVarSet || n.op === UnTestOperator.TsRefVar) arithmetic = true;
+        break;
+      case "Assign":
+      case "ArrayElem":
+        if (n.index) arithmetic = true;
+        break;
+      case "WordIter":
+        if (!n.name) concerns.add("assigns a variable Safehop cannot name");
+        else if (n.items.length === 1) addAssign(n.name.value, word(n.items[0]));
+        else
+          addAssign(
+            n.name.value,
+            dynamic(n.items.length ? bytes.subarray(n.items[0].start, n.items.at(-1).end).toString("utf8") : '"$@"'),
+          );
+        break;
+      case "ParamExp":
+        if (n.index || n.slice) arithmetic = true;
+        if (n.exp && (n.exp.op === ParExpOperator.AssignUnset || n.exp.op === ParExpOperator.AssignUnsetOrNull)) {
+          if (n.excl || !n.param) concerns.add("assigns a variable Safehop cannot name");
+          else addAssign(n.param.value, n.exp.word ? word(n.exp.word) : literal(""));
+        }
+        break;
+    }
+    for (const v of Object.values(n)) if (v !== null && typeof v === "object") visit(v, ctx);
   };
 
-  const stmt = (s: Node, pipeline?: SimpleCommand[]): void => {
+  const stmt = (s: Node, ctx?: Context): void => {
     if (!allowed(s)) return;
-    const own = pipeline ?? [];
-    if (!pipeline) pipelines.push(own);
+    const own = ctx?.pipeline ?? [];
+    if (!ctx) pipelines.push(own);
     const c = s.cmd;
-    const redirects = (s.redirs ?? []).map(redirect);
+    const redirects = [...(ctx?.redirects ?? []), ...(s.redirs ?? []).map(redirect)];
     if (!c) {
       if (redirects.length) own.push({ words: [], assigns: [], redirects });
     } else if (!allowed(c)) {
       // concern recorded
     } else if (c.type === "BinaryCmd" && (c.op === BinCmdOperator.Pipe || c.op === BinCmdOperator.PipeAll)) {
-      stmt(c.x, own);
-      stmt(c.y, own);
+      stmt(c.x, { pipeline: own, redirects });
+      stmt(c.y, { pipeline: own, redirects });
     } else if (c.type === "CallExpr") {
       own.push({ words: (c.args ?? []).map(word), assigns: assigns(c.assigns), redirects });
       visit(c.args);
@@ -86,12 +143,17 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
         if (a.name) named.push({ name: a.name.value, value: a.value ? word(a.value) : a.array ? dynamic(text(a.array)) : literal("") });
         else if (a.value) {
           const w = word(a.value);
-          if (w.kind === "literal" && w.value.startsWith("-")) words.push(w);
-          else concerns.add("assigns a variable Safehop cannot name");
+          if (w.kind === "literal" && w.value.startsWith("-")) {
+            words.push(w);
+            if (/^-[a-zA-Z]*i/.test(w.value)) arithmetic = true;
+          } else concerns.add("assigns a variable Safehop cannot name");
         }
       }
       own.push({ words, assigns: named, redirects });
       visit(c.args);
+    } else if (ctx || redirects.length > 0) {
+      // A compound command in a pipeline or with redirects: every command inside shares them.
+      visit(c, { pipeline: own, redirects });
     } else {
       visit(c);
     }
@@ -169,5 +231,6 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   };
 
   visit(file);
+  if (arithmetic && codeText) concerns.add("evaluates arithmetic in a command that also holds command-substitution text");
   return { pipelines: pipelines.filter((p) => p.length > 0), concerns: [...concerns] };
 }
