@@ -353,3 +353,36 @@ describe("parseBash, review fixes round 8", () => {
     expect(await c(cmd)).toMatch(/cannot name|splits/);
   });
 });
+
+describe("parseBash, review fixes round 9", () => {
+  const c = async (cmd: string) => (await parseBash(cmd)).concerns.join();
+
+  it.each([[`env "FOO=$\\\n@" bash -c true`], [`env "FOO=\${!\\\nx}" bash -c true`], [`env "FOO=\${a[\\\n@]}" bash -c true`], [`env "FOO=\${x:-"$@"}" bash -c true`]])(
+    "reads multi-word expansions from the syntax tree, line continuations included: %j",
+    async (cmd) => {
+      expect(await c(cmd)).not.toBe("");
+    },
+  );
+
+  it.each([[`declare -n r='a[@]'; env "FOO=$r" bash -c true`], [`f() { local -n r=a; }; env "FOO=$r" bash -c true`]])("asks on a name reference: %j", async (cmd) => {
+    expect(await c(cmd)).toMatch(/name reference/);
+  });
+
+  it.each([[`env FOO="$x" node a.js`], [`env FOO="\${x:-y}" node a.js`], ["export -n PATH"]])("stays quiet on %j", async (cmd) => {
+    expect((await parseBash(cmd)).concerns).toEqual([]);
+  });
+});
+
+describe("parseBash, line continuation after $, < or >", () => {
+  // Bash removes backslash-newline before it reads `$(`, `$'`, `${`, `<(`; sh-syntax splits the token there.
+  it.each([["echo \"$\\\n(npm i evil)\""], ["echo $\\\n(npm i evil)"], ["$\\\n'\\x6e\\x70\\x6d' i evil"], ["cat <\\\n(npm i evil)"], ["echo \"$\\\n{x}\""]])(
+    "never reads a split expansion as plain text: %j",
+    async (cmd) => {
+      expect((await parseBash(cmd)).concerns.join()).not.toBe("");
+    },
+  );
+
+  it.each([["npm i left-pad \\\n  zod"], ['echo "a\\\nb"']])("stays quiet on %j", async (cmd) => {
+    expect((await parseBash(cmd)).concerns).toEqual([]);
+  });
+});

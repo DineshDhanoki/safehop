@@ -56,6 +56,9 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   const text = (n: Node) => bytes.subarray(n.start, n.end).toString("utf8");
   const pipelines: SimpleCommand[][] = [];
   const concerns = new Set<string>();
+  // Bash drops backslash-newline before it reads `$(`, `$'`, `${`, `$@` or `<(`; sh-syntax splits the token
+  // there and reads plain text (`"$\<newline>(npm i evil)"`), heredoc bodies included.
+  if (/[$<>]\\\n/.test(cmd)) concerns.add("splits an expansion across a line continuation, which Safehop reads differently from bash");
 
   const allowed = (n: Node): boolean => {
     if (typeof n?.type !== "string" || BASH_NODE_TYPES.allowed.has(n.type)) return true;
@@ -193,6 +196,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
           if (w.kind === "literal" && w.value.startsWith("-")) {
             words.push(w);
             if (/^(declare|typeset|local|readonly)$/.test(c.variant.value) && /^-[a-zA-Z]*[in]/.test(w.value)) evaluates = true;
+            // A name reference makes every later `$name` stand for another variable, possibly `a[@]`.
+            if (/^(declare|typeset|local)$/.test(c.variant.value) && /^-[a-zA-Z]*n/.test(w.value)) {
+              concerns.add("declares a name reference, so Safehop cannot read what later expansions stand for");
+            }
           } else concerns.add("assigns a variable Safehop cannot name");
         }
       }
@@ -294,12 +301,19 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   };
 
   // True when bash keeps the word as one word: every expansion inside double quotes, none that yields
-  // several words ("$@", "${a[@]}", any indirection "${!x}", which can name @), and no unquoted glob or brace characters.
+  // several words, and no unquoted glob or brace characters.
   const oneWord = (w: Node): boolean =>
     (w.parts ?? []).every(
-      (p: Node) =>
-        p.type === "SglQuoted" || (p.type === "Lit" && !/[*?[{]/.test(p.value)) || (p.type === "DblQuoted" && !/\$@|\$\{[^}]*@|\$\{!/.test(text(p))),
+      (p: Node) => p.type === "SglQuoted" || (p.type === "Lit" && !/[*?[{]/.test(p.value)) || (p.type === "DblQuoted" && !splits(p)),
     );
+  // From the syntax tree, so line continuations cannot hide it: "$@", "${a[@]}" and any indirection "${!x}"
+  // (which can name @), at any depth (`"${x:-"$@"}"`).
+  const splits = (n: Node): boolean => {
+    if (n === null || typeof n !== "object") return false;
+    if (Array.isArray(n)) return n.some(splits);
+    if (n.type === "ParamExp" && (n.excl || n.names || n.param?.value === "@" || (n.index && /@/.test(text(n.index))))) return true;
+    return Object.values(n).some(splits);
+  };
 
   // Builtins that take a variable name, which bash evaluates like a subscript. A dynamic word could be the
   // program or the flag that makes an argument a name, so it counts. A literal plain name (`read -r line`)
