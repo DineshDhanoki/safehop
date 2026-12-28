@@ -101,6 +101,23 @@ describe("resolveVersion", () => {
     expect(got).toEqual(expect.arrayContaining([{ version: "1.2.0" }, { version: "1.3.0" }, { version: "1.4.0" }]));
   });
 
+  it("adds the highest live match regardless of engines", () => {
+    const q: Packument = {
+      ...p,
+      "dist-tags": { latest: "1.0.0" },
+      versions: { ...p.versions, "1.5.0": { ...v("1.5.0"), deprecated: "old" }, "1.4.0": { ...v("1.4.0"), engines: { node: ">=99" } } },
+    };
+    expect(resolveCandidates(q, "^1.1.0", "22.0.0")).toEqual(expect.arrayContaining([{ version: "1.4.0" }]));
+  });
+
+  it("puts latest and the highest matches ahead of engines.npm alternatives", () => {
+    const versions: Packument["versions"] = {};
+    for (let i = 0; i < 10; i++) versions[`1.${i}.0`] = { ...v(`1.${i}.0`), engines: { npm: `>=${i}` } };
+    versions["1.10.0"] = v("1.10.0");
+    const q: Packument = { ...p, "dist-tags": { latest: "1.0.0" }, versions };
+    expect(resolveCandidates(q, "^1.1.0", "22.0.0").slice(0, 2)).toEqual(expect.arrayContaining([{ version: "1.10.0" }]));
+  });
+
   it("stays a single pick when latest fits and has no engines.npm", () => {
     expect(resolveCandidates(p, "*", "22.0.0")).toEqual([{ version: "1.2.0" }]);
   });

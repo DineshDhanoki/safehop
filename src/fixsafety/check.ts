@@ -52,7 +52,7 @@ export async function checkPackage(rawInput: string, deps: CheckDeps): Promise<C
     const results = await Promise.all(checked.map((resolved) => checkResolved(raw, spec.name, p, resolved, deps)));
     const worst = results.find((r) => r.verdict === worstVerdict(results)) as CheckResult;
     if (candidates.length <= MAX_CANDIDATES) return worst;
-    return verdictOf({
+    const capped = verdictOf({
       ...worst,
       signals: [
         ...worst.signals,
@@ -63,6 +63,8 @@ export async function checkPackage(rawInput: string, deps: CheckDeps): Promise<C
         },
       ],
     });
+    // Unchecked versions remain, so only a block found among the checked ones is final.
+    return capped.verdict === "block" ? capped : { ...capped, verdict: "unknown" };
   } catch (err) {
     if (err instanceof UsageError) throw err;
     return { input: raw, name: spec.name, verdict: "unknown", signals: [{ id: "network", level: "warn", message: `could not check: ${clean((err as Error).message)}` }] };

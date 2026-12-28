@@ -19,7 +19,7 @@ const WRAPPERS = new Set([
 /** Commands that only print text, so a package manager word in their arguments installs nothing. */
 const TEXT_ONLY = new Set(["echo", "printf", "grep", "rg", "findstr", "cat", "type", "write-output", "write-host", "select-string", "man", "which", "where", "help"]);
 /** git subcommands that cannot run commands from their arguments. */
-const GIT_TEXT_ONLY = new Set(["commit", "log", "show", "diff", "status", "add", "grep", "tag", "branch", "checkout", "switch", "stash", "blame", "restore", "reset", "mv", "rm"]);
+const GIT_TEXT_ONLY = new Set(["commit", "log", "show", "diff", "status", "add", "tag", "branch", "checkout", "switch", "stash", "blame", "restore", "reset", "mv", "rm"]);
 const RESERVED = new Set(["if", "then", "do", "else", "elif", "while", "until", "!", "{", "}"]);
 const ENV_SETTERS = new Set(["export", "declare", "typeset", "local", "readonly", "set"]);
 
@@ -49,7 +49,15 @@ const KNOWN_SUBCOMMANDS = new Set([
   "unlink", "completion", "owner", "access", "team", "token", "profile", "ping", "hook", "org", "star",
   "stars", "unstar", "deprecate", "dist-tag", "get", "edit", "explore", "query", "sbom", "shrinkwrap", "diff",
   "pkg", "licenses", "store", "env", "patch", "patch-commit", "import", "workspaces", "node",
+  "adduser", "add-user", "unpublish", "help-search", "set-script", "issues", "author",
 ]);
+/** Interpreters that run text piped into them. */
+const INTERPRETERS = new Set([
+  "sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "iex", "invoke-expression",
+  "node", "python", "python3", "perl", "ruby", "deno", "bun", "php", "lua", "busybox", "source", ".",
+]);
+/** Prefixes that pass a pipe through to the command after them. */
+const PASS_THROUGH = new Set(["sudo", "doas", "env", "command", "exec", "nohup", "nice", "time", "stdbuf", "timeout"]);
 
 /** Flags whose value is the next token, for every package manager. */
 const VALUE_FLAGS = new Set([
@@ -68,11 +76,10 @@ const BOOLEAN_FLAGS = new Set([
   "--tilde", "--caret", "--json", "--parseable", "--long", "--color", "--progress", "--include-workspace-root",
   "--ws", "--workspaces", "-s", "-d", "-l", "-r", "-T",
 ]);
-const SHORT_BOOLEANS = /^-[DSEOPBgyfWwa]+$/;
+const SHORT_BOOLEANS = /^-[DSEOPBgyfWwaARtvi]+$/;
 const OFFICIAL_REGISTRY = "https://registry.npmjs.org";
 const EXPANSION = /\$\(|`|\$\{|\$[A-Za-z_]|<\(|%[A-Za-z_][A-Za-z0-9_]*%/;
-const PIPE_TO_SHELL = /\|\s*(sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|iex|invoke-expression|node)\b/i;
-const CONFIG_VAR = /\b(npm_config_|yarn_|bun_config_|corepack_)\w*(registry|userconfig|globalconfig)\w*/i;
+const CONFIG_VAR = /\b(npm_config_|yarn_|bun_config_|corepack_)[^\s=]*(registry|userconfig|globalconfig)[^\s=]*/i;
 const CONFIG_FILE = /\.npmrc|\.yarnrc|bunfig\.toml/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -80,7 +87,10 @@ const tool = (t: string) => (t.split(/[\\/]/).pop() ?? t).toLowerCase().replace(
 const bareName = (spec: string) => (spec.startsWith("@") ? spec : (spec.split("@")[0] ?? spec));
 const isPmOrWrapper = (t: string) => PMS.has(tool(bareName(t))) || WRAPPERS.has(tool(bareName(t)));
 const official = (url: string) => url.replace(/\/+$/, "") === OFFICIAL_REGISTRY;
-const words = (s: string) => s.trim().split(/\s+/).map((t) => t.replace(/^['"]+|['"]+$/g, "")).filter(Boolean);
+/** Whitespace words with every quote removed, as the shell joins `n"p"m` into `npm`. */
+const words = (s: string) => s.trim().split(/\s+/).map((t) => t.replace(/['"]/g, "")).filter(Boolean);
+/** A word with shell escapes removed (`n\pm`, `np^m`), for spotting a disguised package-manager name. */
+const squash = (t: string) => t.replace(/[\\^`]/g, "").toLowerCase();
 /** A package manager name as a word, even glued to other characters (`!npm`, `="npm`), but not inside a path. */
 const PM_WORD = /(?:^|[^\w.\-/\\])(?:npm|pnpm|yarn|bun|npx|pnpx|bunx)(?:\.cmd|\.exe)?(?=$|[\s"'`;|&)])/i;
 const mentionsPm = (s: string) => words(s).some((t) => PMS.has(tool(t))) || PM_WORD.test(s);
@@ -100,8 +110,31 @@ function commandWideConcerns(cmd: string, out: ParsedCommand): void {
     if (mentionsPm(part) && EXPANSION.test(part)) {
       out.concerns.push(`"${clean(part.trim())}" uses shell expansion, so Safehop cannot see what it installs`);
     }
+    // Before splitting at parentheses: a non-install subcommand whose arguments mention a package manager.
+    const toks = words(part);
+    const h = toks.findIndex((t) => PMS.has(tool(t)));
+    if (h >= 0 && !RUNNERS.has(tool(toks[h] as string))) {
+      const pm = tool(toks[h] as string);
+      const after = toks.slice(h + 1);
+      const sub = after.find((t) => !t.startsWith("-"));
+      const handled = sub !== undefined && (INSTALL[pm]?.has(sub) || CREATE[pm]?.has(sub) || ["exec", "x", "dlx"].includes(sub));
+      if (!handled && mentionsPm(after.filter((t) => t !== sub).join(" "))) {
+        out.concerns.push(`${pm} ${clean(sub ?? "")} is handed a package-manager command Safehop cannot follow`);
+      }
+    }
   }
-  if (PIPE_TO_SHELL.test(cmd) && mentionsPm(cmd)) out.concerns.push("pipes text that mentions a package manager into a shell");
+  if (mentionsPm(cmd)) {
+    for (const stage of cmd.split(/(?<!\|)\|(?!\|)/).slice(1)) {
+      const toks = words(stage.split(/&&|\|\||[;&\n]/)[0] ?? "");
+      const head = toks.find((t) => !(ASSIGNMENT.test(t) || t.startsWith("-") || /^\d+$/.test(t) || PASS_THROUGH.has(tool(t))));
+      if (head !== undefined && INTERPRETERS.has(tool(head))) {
+        out.concerns.push(`pipes text that mentions a package manager into ${clean(tool(head))}, a shell or interpreter`);
+      }
+    }
+  }
+  for (const t of words(cmd)) {
+    if (!PMS.has(tool(t)) && PMS.has(squash(t))) out.concerns.push(`"${clean(t)}" looks like a disguised package-manager name`);
+  }
   const configVar = CONFIG_VAR.exec(cmd);
   if (configVar) {
     const urls = cmd.match(/https?:\/\/[^\s"';]+/g) ?? [];
@@ -137,7 +170,13 @@ function parseSegment(tokens: string[], out: ParsedCommand, viaXargs: boolean): 
     return parseSegment(rest.slice(at), out, xargs);
   }
   if (TEXT_ONLY.has(name)) return;
-  if (name === "git" && GIT_TEXT_ONLY.has(rest[0] ?? "")) return;
+  if (name === "git") {
+    if (GIT_TEXT_ONLY.has(rest[0] ?? "")) return;
+    if (/npm|pnpm|yarn|npx|bunx|\bbun\b/i.test(rest.join(" "))) {
+      out.concerns.push(`"${clean(tokens.slice(i).join(" "))}" may run a package manager through git`);
+    }
+    return;
+  }
   const pmAt = tokens.findIndex((t, k) => k > i && PMS.has(tool(t)));
   if ((pmAt > 0 && pmAt < tokens.length - 1) || PM_WORD.test(rest.join(" "))) {
     out.concerns.push(`"${clean(tokens.slice(i).join(" "))}" runs a package manager in a way Safehop cannot parse`);
@@ -199,7 +238,7 @@ function parsePm(pm: string, rest: string[], out: ParsedCommand, viaXargs: boole
   let i = 0;
   while (i < rest.length && (rest[i] as string).startsWith("-")) {
     const t = rest[i] as string;
-    if (t === "-p" || t === "--package") {
+    if (t === "--package") {
       if (rest[i + 1] !== undefined) named.push(rest[i + 1] as string);
       i += 2;
     } else if (t.startsWith("--package=") || t.startsWith("-p=")) {
@@ -214,6 +253,12 @@ function parsePm(pm: string, rest: string[], out: ParsedCommand, viaXargs: boole
   if (pm === "yarn" && sub === "global") [sub, args] = [args[0], args.slice(1)];
   else if (pm === "yarn" && sub === "workspace") [sub, args] = [args[1], args.slice(2)];
   if (sub === undefined) return;
+  const runs = (pm === "npm" && (sub === "exec" || sub === "x")) || ((pm === "pnpm" || pm === "yarn") && sub === "dlx") || (pm === "bun" && sub === "x");
+  if (named.length && !runs) {
+    out.concerns.push(`--package given to ${pm} ${clean(sub)}, where Safehop does not know its effect`);
+    out.specs.push(...named);
+  }
+  if (pm === "yarn" && sub === "workspaces" && args[0] === "foreach") return parsePm(pm, args.slice(1), out, false);
 
   if ((pm === "npm" && (sub === "config" || sub === "c")) || (pm !== "npm" && sub === "config") || (pm === "npm" && sub === "set")) {
     const setArgs = sub === "set" ? ["set", ...args] : args;
@@ -232,8 +277,11 @@ function parsePm(pm: string, rest: string[], out: ParsedCommand, viaXargs: boole
     return;
   }
   if (isPmOrWrapper(sub)) return parseSegment([sub, ...args], out, false);
-  if (pm !== "npm" && !KNOWN_SUBCOMMANDS.has(sub) && args.some((t) => !t.startsWith("-"))) {
+  if (!KNOWN_SUBCOMMANDS.has(sub) && args.some((t) => !t.startsWith("-"))) {
     out.concerns.push(`${pm} ${clean(sub)} is not a subcommand Safehop knows; ${pm} may run it as a script or binary`);
+  }
+  if (mentionsPm(args.join(" "))) {
+    out.concerns.push(`${pm} ${clean(sub)} is handed a package-manager command Safehop cannot follow`);
   }
 }
 
@@ -283,6 +331,8 @@ function runner(pm: string, tokens: string[], out: ParsedCommand, npmExec: boole
   out.specs.push(...(named.length ? named : command === undefined ? [] : [command]));
   if (command !== undefined && isPmOrWrapper(command)) {
     parseSegment([bareName(command), ...tokens.slice((first as number) + 1)], out, false);
+  } else if (command !== undefined && mentionsPm(tokens.slice((first as number) + 1).join(" "))) {
+    out.concerns.push(`${clean(command)} is handed a package-manager command Safehop cannot follow`);
   }
 }
 

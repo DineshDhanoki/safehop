@@ -77,24 +77,28 @@ export function resolveCandidates(p: Packument, range: string, nodeVersion: stri
   const fixed = resolveFixed(p, range);
   if (fixed !== undefined) return fixed ? [fixed] : [];
   const k = picker(p, range, nodeVersion);
-  const out: string[] = [];
-  const add = (v: string | undefined) => {
-    if (v !== undefined && !out.includes(v)) out.push(v);
-  };
+  // Likely picks first, so a cap on how many get checked drops only the engines.npm long tail.
+  const likely: string[] = [];
+  const alternatives: string[] = [];
   if (k.latestFits && !k.npmRange(k.latestFits)) {
-    add(k.latestFits);
+    likely.push(k.latestFits);
   } else {
-    add(k.latestFits);
+    if (k.latestFits) likely.push(k.latestFits);
     const engBase = (v: string) => k.nodeOk(v) && !k.npmRange(v);
     const base = k.best(engBase);
-    add(base);
     if (base !== undefined) {
-      for (const v of k.matching) if (k.npmRange(v) && k.nodeOk(v) && k.better(v, true, base, engBase(base))) add(v);
+      likely.push(base);
+      for (const v of k.matching) if (k.npmRange(v) && k.nodeOk(v) && k.better(v, true, base, engBase(base))) alternatives.push(v);
     }
   }
   // Other package managers may take the latest tag or the highest match whatever npm's preferences.
-  if (k.latest && own(p.versions, k.latest) && (range.trim() === "*" || semver.satisfies(k.latest, range, LOOSE))) add(k.latest);
-  add(semver.maxSatisfying(k.matching, range, LOOSE) ?? undefined);
+  if (k.latest && own(p.versions, k.latest) && (range.trim() === "*" || semver.satisfies(k.latest, range, LOOSE))) likely.push(k.latest);
+  const highest = semver.maxSatisfying(k.matching, range, LOOSE);
+  const highestLive = semver.maxSatisfying(k.matching.filter((v) => !p.versions[v]?.deprecated), range, LOOSE);
+  if (highest) likely.push(highest);
+  if (highestLive) likely.push(highestLive);
+  alternatives.sort((a, b) => semver.rcompare(a, b, LOOSE));
+  const out = [...new Set([...likely, ...alternatives])];
   return out.map((version) => ({ version }));
 }
 

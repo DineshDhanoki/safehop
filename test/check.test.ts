@@ -154,7 +154,7 @@ describe("checkPackage resolution ambiguity and input hygiene", () => {
     };
     const r = await checkPackage("amb@^1.0.0", { fetchJson: fake, now: DEMO_NOW });
     expect(osvCalls).toBeLessThanOrEqual(5);
-    expect(r.verdict).not.toBe("ok");
+    expect(r.verdict).toBe("unknown");
     expect(r.signals.map((s) => s.message).join(" ")).toMatch(/versions/);
   });
 });
