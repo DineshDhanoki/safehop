@@ -175,7 +175,7 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       }
       // From every literal `env`, so wrappers in front (`sudo env`, `nohup env`) and nested envs are covered.
       words.forEach((w, i) => {
-        if (w.kind === "literal" && /(^|\/)env$/.test(w.value)) envAssigns(args, words, i);
+        if (w.kind === "literal" && /(^|[\\/])g?env(\.exe)?$/i.test(w.value)) envAssigns(args, words, i);
       });
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
@@ -256,7 +256,9 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     for (let k = at + 1; k < words.length; k++) {
       const w = words[k] as Word;
       if (w.kind === "dynamic") {
-        if (literalPrefix(args[k]).indexOf("=") > 0 && oneWord(args[k])) continue;
+        // A dynamic option (`"-S$x"`) could be any option, -S included.
+        const pre = literalPrefix(args[k]);
+        if (!(opts && pre.startsWith("-")) && pre.indexOf("=") > 0 && oneWord(args[k])) continue;
         return void cannot();
       }
       const a = w.value;
@@ -292,11 +294,11 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   };
 
   // True when bash keeps the word as one word: every expansion inside double quotes, none that yields
-  // several words ("$@", "${a[@]}", "${!p@}"), and no unquoted glob or brace characters.
+  // several words ("$@", "${a[@]}", any indirection "${!x}", which can name @), and no unquoted glob or brace characters.
   const oneWord = (w: Node): boolean =>
     (w.parts ?? []).every(
       (p: Node) =>
-        p.type === "SglQuoted" || (p.type === "Lit" && !/[*?[{]/.test(p.value)) || (p.type === "DblQuoted" && !/\$@|\$\{[^}]*@/.test(text(p))),
+        p.type === "SglQuoted" || (p.type === "Lit" && !/[*?[{]/.test(p.value)) || (p.type === "DblQuoted" && !/\$@|\$\{[^}]*@|\$\{!/.test(text(p))),
     );
 
   // Builtins that take a variable name, which bash evaluates like a subscript. A dynamic word could be the

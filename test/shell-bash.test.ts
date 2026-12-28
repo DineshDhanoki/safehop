@@ -337,3 +337,19 @@ describe("parseBash, review fixes round 7", () => {
     },
   );
 });
+
+describe("parseBash, review fixes round 8", () => {
+  const c = async (cmd: string) => (await parseBash(cmd)).concerns.join();
+
+  it.each([
+    [`env "-SBASH_ENV=$x bash" true`],
+    [`env "--split-string=BASH_ENV=$x bash"`],
+    [`x=@; env "FOO=\${!x}" bash -c true`],
+    [`/usr/bin/env.exe "$n=/tmp/x" bash -c true`],
+    [`ENV "$n=/tmp/x" bash -c true`],
+    [`genv "$n=/tmp/x" bash -c true`],
+    [`'C:\\Git\\usr\\bin\\env.exe' "$n=/tmp/x" bash -c true`],
+  ])("never accepts an env operand it cannot fully read: %j", async (cmd) => {
+    expect(await c(cmd)).toMatch(/cannot name|splits/);
+  });
+});
