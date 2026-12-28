@@ -57,4 +57,29 @@ describe("queryOsv", () => {
     const fake: FetchJson = async () => ({ status: 500, body: null });
     await expect(queryOsv("a", "1.0.0", fake)).rejects.toThrow(/500/);
   });
+
+  it("follows next_page_token so later pages are not missed", async () => {
+    const tokens: (string | undefined)[] = [];
+    const fake: FetchJson = async (_url, init) => {
+      const q = JSON.parse(init?.body ?? "{}") as { page_token?: string };
+      tokens.push(q.page_token);
+      return q.page_token === "p2"
+        ? { status: 200, body: { vulns: [{ id: "MAL-2026-1" }] } }
+        : { status: 200, body: { vulns: [{ id: "GHSA-1" }], next_page_token: "p2" } };
+    };
+    expect((await queryOsv("a", "1.0.0", fake)).map((v) => v.id)).toEqual(["GHSA-1", "MAL-2026-1"]);
+    expect(tokens).toEqual([undefined, "p2"]);
+  });
+
+  it("rejects a malformed answer instead of treating it as clean", async () => {
+    const notObject: FetchJson = async () => ({ status: 200, body: null });
+    const badVulns: FetchJson = async () => ({ status: 200, body: { vulns: "nope" } });
+    await expect(queryOsv("a", "1.0.0", notObject)).rejects.toThrow(/malformed/);
+    await expect(queryOsv("a", "1.0.0", badVulns)).rejects.toThrow(/malformed/);
+  });
+
+  it("gives up after too many pages", async () => {
+    const endless: FetchJson = async () => ({ status: 200, body: { vulns: [], next_page_token: "again" } });
+    await expect(queryOsv("a", "1.0.0", endless)).rejects.toThrow(/pages/);
+  });
 });
