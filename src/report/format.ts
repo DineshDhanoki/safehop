@@ -1,3 +1,4 @@
+import { clean } from "../fixsafety/signals.js";
 import type { CheckResult, Verdict } from "../types.js";
 
 const RANK: Record<Verdict, number> = { ok: 0, warn: 1, unknown: 2, block: 3 };
@@ -8,7 +9,8 @@ export function worstVerdict(results: CheckResult[]): Verdict {
   return results.reduce<Verdict>((w, r) => (RANK[r.verdict] > RANK[w] ? r.verdict : w), "ok");
 }
 
-export const label = (r: CheckResult) => (r.name && r.version ? `${r.name}@${r.version}` : r.input);
+/** Sanitised at the output boundary: names, versions and raw input can all carry terminal escapes. */
+export const label = (r: CheckResult) => clean(r.name && r.version ? `${r.name}@${r.version}` : r.input);
 
 export function toTerminal(results: CheckResult[], color = false): string {
   return results

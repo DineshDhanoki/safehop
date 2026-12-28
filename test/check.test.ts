@@ -121,3 +121,17 @@ describe("checkPackage: other inputs", () => {
     expect(ids(r)).toContain("publisher-change");
   });
 });
+
+describe("checkPackage resolution ambiguity and input hygiene", () => {
+  it("checks the version npm picks when engines.npm rules out latest, and reports the worst", async () => {
+    const r = await checkPackage("safehop-demo-engines", { fetchJson, now: DEMO_NOW });
+    expect(r.version).toBe("1.0.1");
+    expect(r.verdict).toBe("block");
+    expect(r.signals.map((s) => s.id)).toContain("new-install-script");
+  });
+
+  it("sanitises the echoed input of an unverifiable spec", async () => {
+    const r = await checkPackage("github:a/b\u001b[2J\n\u202e", { fetchJson, now: DEMO_NOW });
+    expect(r.input).not.toMatch(/[\u0000-\u001f\u202e]/);
+  });
+});

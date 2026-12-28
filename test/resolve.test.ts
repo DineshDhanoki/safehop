@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { immediatePrevious, previousVersion, resolveVersion } from "../src/fixsafety/resolve.js";
+import { immediatePrevious, previousVersion, resolveCandidates, resolveVersion } from "../src/fixsafety/resolve.js";
 import type { Packument } from "../src/types.js";
 
 const v = (version: string) => ({ name: "demo", version });
@@ -51,6 +51,28 @@ describe("resolveVersion", () => {
     };
     expect(resolveVersion(q, "^1.0.0", "22.0.0")).toEqual({ version: "1.2.0" });
     expect(resolveVersion(q, "^1.0.0", "99.1.0")).toEqual({ version: "1.3.0" });
+  });
+
+  it("treats an invalid engines.node range as incompatible, like npm", () => {
+    const q: Packument = { ...p, "dist-tags": { latest: "1.3.0" }, versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), engines: { node: "not a range" } } } };
+    expect(resolveVersion(q, "^1.0.0", "22.0.0")).toEqual({ version: "1.2.0" });
+  });
+
+  it("matches a prerelease Node against engines.node with includePrerelease, like npm", () => {
+    const q: Packument = { ...p, "dist-tags": { latest: "1.3.0" }, versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), engines: { node: ">=22" } } } };
+    expect(resolveVersion(q, "^1.0.0", "23.0.0-nightly")).toEqual({ version: "1.3.0" });
+  });
+
+  it("takes a prerelease latest for range *, like npm", () => {
+    const q: Packument = { ...p, "dist-tags": { latest: "2.0.0-rc.1" }, versions: { ...p.versions, "2.0.0-rc.1": v("2.0.0-rc.1") } };
+    expect(resolveVersion(q, "*")).toEqual({ version: "2.0.0-rc.1" });
+  });
+
+  it("returns both versions npm could pick when engines.npm decides, since the npm version is unknown", () => {
+    const q: Packument = { ...p, "dist-tags": { latest: "1.3.0" }, versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), engines: { npm: ">=99" } } } };
+    expect(resolveCandidates(q, "^1.0.0", "22.0.0")).toEqual([{ version: "1.3.0" }, { version: "1.2.0" }]);
+    expect(resolveCandidates(p, "^1.0.0", "22.0.0")).toEqual([{ version: "1.2.0" }]);
+    expect(resolveCandidates(p, "9.9.9", "22.0.0")).toEqual([]);
   });
 
   it("resolves an exact version", () => {

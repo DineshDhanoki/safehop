@@ -7,9 +7,12 @@ export interface PackumentVersion {
   version: string;
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   _npmUser?: { name: string };
   deprecated?: string;
-  engines?: { node?: string };
+  engines?: { node?: string; npm?: string };
   dist?: { unpackedSize?: number; attestations?: unknown };
 }
 

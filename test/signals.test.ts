@@ -147,6 +147,24 @@ describe("newDependency", () => {
     expect([...out].length).toBe(101);
     expect(out).not.toMatch(/[\ud800-\udfff](?![\udc00-\udfff])/u);
   });
+  it("flags new optional and peer dependencies, which npm installs too", () => {
+    const p = pkg({ "1.0.0": {}, "1.0.1": { optionalDependencies: { "opt-evil": "1" }, peerDependencies: { "peer-evil": "1" } } }, {});
+    const msg = newDependency(ctx(p, "1.0.1", "1.0.0"))?.message ?? "";
+    expect(msg).toContain("opt-evil");
+    expect(msg).toContain("peer-evil");
+  });
+  it("flags an optional dependency whose source moves off the registry", () => {
+    const p = pkg({ "1.0.0": { optionalDependencies: { fsevents: "^2" } }, "1.0.1": { optionalDependencies: { fsevents: "github:x/y" } } }, {});
+    expect(newDependency(ctx(p, "1.0.1", "1.0.0"))?.message).toContain("fsevents");
+  });
+  it("ignores peers marked optional, which npm does not install", () => {
+    const p = pkg({ "1.0.0": {}, "1.0.1": { peerDependencies: { typescript: "*" }, peerDependenciesMeta: { typescript: { optional: true } } } }, {});
+    expect(newDependency(ctx(p, "1.0.1", "1.0.0"))).toBeNull();
+  });
+  it("is quiet when a dependency only moves between dependency fields", () => {
+    const p = pkg({ "1.0.0": { dependencies: { a: "1" } }, "1.0.1": { optionalDependencies: { a: "1" } } }, {});
+    expect(newDependency(ctx(p, "1.0.1", "1.0.0"))).toBeNull();
+  });
   it("is quiet when the dependency list did not grow", () => {
     const p = pkg({ "1.0.0": { dependencies: { a: "1" } }, "1.0.1": { dependencies: { a: "2" } } }, {});
     expect(newDependency(ctx(p, "1.0.1", "1.0.0"))).toBeNull();

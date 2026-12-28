@@ -18,7 +18,8 @@ export function isRegistryRange(range: string): boolean {
 export function parseSpec(raw: string): PackageSpec {
   const at = raw.lastIndexOf("@");
   const name = at > 0 ? raw.slice(0, at) : raw;
-  const range = at > 0 ? raw.slice(at + 1) : "latest";
+  // A bare name, or "name@", is range "*" to npm (which still prefers the latest tag).
+  const range = at > 0 && at < raw.length - 1 ? raw.slice(at + 1) : "*";
 
   if (!NAME.test(name) || TARBALL.test(name)) {
     return { kind: "unverifiable", raw, reason: "not an npm registry package name (git, URL, path or tarball)" };

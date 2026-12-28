@@ -24,9 +24,14 @@ for (const v of keep) {
     version: src.version,
     ...(src.scripts && { scripts: src.scripts }),
     ...(src.dependencies && { dependencies: src.dependencies }),
+    ...(src.optionalDependencies && { optionalDependencies: src.optionalDependencies }),
+    ...(src.peerDependencies && { peerDependencies: src.peerDependencies }),
+    ...(src.peerDependenciesMeta && { peerDependenciesMeta: src.peerDependenciesMeta }),
     ...(src._npmUser && { _npmUser: { name: src._npmUser.name } }),
     ...(src.deprecated && { deprecated: src.deprecated }),
-    ...(src.engines?.node && { engines: { node: src.engines.node } }),
+    ...((src.engines?.node || src.engines?.npm) && {
+      engines: { ...(src.engines.node && { node: src.engines.node }), ...(src.engines.npm && { npm: src.engines.npm }) },
+    }),
     dist: {
       ...(src.dist?.unpackedSize !== undefined && { unpackedSize: src.dist.unpackedSize }),
       ...(src.dist?.attestations !== undefined && { attestations: src.dist.attestations }),

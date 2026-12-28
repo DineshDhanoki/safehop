@@ -10,7 +10,7 @@ describe("isRegistryRange", () => {
 
 describe("parseSpec", () => {
   it("defaults a bare name to latest", () => {
-    expect(parseSpec("axios")).toEqual({ kind: "registry", name: "axios", range: "latest" });
+    expect(parseSpec("axios")).toEqual({ kind: "registry", name: "axios", range: "*" });
   });
 
   it("splits name and exact version", () => {
@@ -19,7 +19,7 @@ describe("parseSpec", () => {
 
   it("handles scoped packages with and without a range", () => {
     expect(parseSpec("@types/node@^22")).toEqual({ kind: "registry", name: "@types/node", range: "^22" });
-    expect(parseSpec("@types/node")).toEqual({ kind: "registry", name: "@types/node", range: "latest" });
+    expect(parseSpec("@types/node")).toEqual({ kind: "registry", name: "@types/node", range: "*" });
   });
 
   it("keeps dist-tags as the range", () => {

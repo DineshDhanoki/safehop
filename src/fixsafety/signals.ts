@@ -1,5 +1,5 @@
 import semver from "semver";
-import type { Packument, Signal } from "../types.js";
+import type { Packument, PackumentVersion, Signal } from "../types.js";
 import type { OsvVuln } from "../intel/osv.js";
 import { isRegistryRange } from "../spec.js";
 
@@ -81,10 +81,20 @@ export function publisherChange({ p, version, prev }: SignalContext): Signal | n
   return warn("publisher-change", `${clean(version)} was published by "${clean(publisher)}", who published none of the previous ${recent.length} versions (${list([...new Set(recent)])})`);
 }
 
+/** Every dependency npm installs automatically: regular, optional, and peers not marked optional. */
+function installedDeps(v: PackumentVersion | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  const peers = Object.entries(v?.peerDependencies ?? {}).filter(([d]) => !v?.peerDependenciesMeta?.[d]?.optional);
+  for (const [d, range] of [...peers, ...Object.entries(v?.optionalDependencies ?? {}), ...Object.entries(v?.dependencies ?? {})]) {
+    Object.defineProperty(out, d, { value: range, enumerable: true, configurable: true, writable: true });
+  }
+  return out;
+}
+
 export function newDependency({ p, version, prev }: SignalContext): Signal | null {
   if (!prev) return null;
-  const before = p.versions[prev]?.dependencies ?? {};
-  const now = p.versions[version]?.dependencies ?? {};
+  const before = installedDeps(p.versions[prev]);
+  const now = installedDeps(p.versions[version]);
   const added = Object.keys(now).filter((d) => !Object.hasOwn(before, d));
   const moved = Object.keys(now).filter(
     (d) => Object.hasOwn(before, d) && now[d] !== before[d] && !isRegistryRange(now[d] ?? ""),

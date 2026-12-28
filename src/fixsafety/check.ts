@@ -1,8 +1,9 @@
 import { queryOsv } from "../intel/osv.js";
 import { getPackument } from "../intel/registry.js";
 import { parseSpec } from "../spec.js";
-import type { CheckResult, FetchJson, Signal, SignalId } from "../types.js";
-import { immediatePrevious, previousVersion, resolveVersion } from "./resolve.js";
+import { worstVerdict } from "../report/format.js";
+import type { CheckResult, FetchJson, Packument, Signal, SignalId } from "../types.js";
+import { immediatePrevious, previousVersion, resolveCandidates } from "./resolve.js";
 import {
   advisories,
   clean,
@@ -28,10 +29,11 @@ const DIFF_SIGNALS = [newInstallScript, provenanceDropped, publisherChange, newD
 /** A fresh version showing any of these looks like an account takeover. */
 const TAKEOVER: SignalId[] = ["new-install-script", "provenance-dropped", "publisher-change"];
 
-export async function checkPackage(raw: string, deps: CheckDeps): Promise<CheckResult> {
-  const spec = parseSpec(raw);
+export async function checkPackage(rawInput: string, deps: CheckDeps): Promise<CheckResult> {
+  const raw = clean(rawInput);
+  const spec = parseSpec(rawInput);
   if (spec.kind === "unverifiable") {
-    return verdictOf({ input: raw, signals: [{ id: "unverifiable", level: "warn", message: `${clean(raw)}: ${spec.reason}` }] });
+    return verdictOf({ input: raw, signals: [{ id: "unverifiable", level: "warn", message: `${raw}: ${spec.reason}` }] });
   }
   try {
     const p = await getPackument(spec.name, deps.fetchJson);
@@ -42,35 +44,48 @@ export async function checkPackage(raw: string, deps: CheckDeps): Promise<CheckR
         signals: [{ id: "not-found", level: "block", message: `${clean(spec.name)} does not exist on npm: possibly a hallucinated or typo name` }],
       });
     }
-    const resolved = resolveVersion(p, spec.range);
-    if (resolved === null) throw new UsageError(`no version of ${clean(spec.name)} matches "${clean(spec.range)}"`);
-    if ("unpublished" in resolved) {
-      return verdictOf({
-        input: raw,
-        name: spec.name,
-        version: resolved.unpublished,
-        signals: [{ id: "unpublished", level: "block", message: `${clean(spec.name)}@${clean(resolved.unpublished)} was removed from npm, often because it was malicious` }],
-      });
-    }
-    const { version } = resolved;
-    const baselines = [...new Set([previousVersion(p, version), immediatePrevious(p, version)])];
-    const contexts: SignalContext[] = baselines.map((prev) => ({ p, version, prev, now: deps.now }));
-    const first = contexts[0] ?? { p, version, prev: null, now: deps.now };
-
-    const signals: Signal[] = [];
-    const add = (s: Signal | null) => {
-      if (s && !signals.some((x) => x.id === s.id)) signals.push(s);
-    };
-    add(advisories(await queryOsv(spec.name, version, deps.fetchJson)));
-    add(youngVersion(first));
-    add(newPackage(first));
-    for (const ctx of contexts) for (const signal of DIFF_SIGNALS) add(signal(ctx));
-
-    return verdictOf({ input: raw, name: spec.name, version, previous: first.prev ?? undefined, signals });
+    const candidates = resolveCandidates(p, spec.range);
+    if (candidates.length === 0) throw new UsageError(`no version of ${clean(spec.name)} matches "${clean(spec.range)}"`);
+    const results: CheckResult[] = [];
+    for (const resolved of candidates) results.push(await checkResolved(raw, spec.name, p, resolved, deps));
+    const worst = worstVerdict(results);
+    return results.find((r) => r.verdict === worst) as CheckResult;
   } catch (err) {
     if (err instanceof UsageError) throw err;
     return { input: raw, name: spec.name, verdict: "unknown", signals: [{ id: "network", level: "warn", message: `could not check: ${clean((err as Error).message)}` }] };
   }
+}
+
+async function checkResolved(
+  input: string,
+  name: string,
+  p: Packument,
+  resolved: { version: string } | { unpublished: string },
+  deps: CheckDeps,
+): Promise<CheckResult> {
+  if ("unpublished" in resolved) {
+    return verdictOf({
+      input,
+      name,
+      version: resolved.unpublished,
+      signals: [{ id: "unpublished", level: "block", message: `${clean(name)}@${clean(resolved.unpublished)} was removed from npm, often because it was malicious` }],
+    });
+  }
+  const { version } = resolved;
+  const baselines = [...new Set([previousVersion(p, version), immediatePrevious(p, version)])];
+  const contexts: SignalContext[] = baselines.map((prev) => ({ p, version, prev, now: deps.now }));
+  const first = contexts[0] ?? { p, version, prev: null, now: deps.now };
+
+  const signals: Signal[] = [];
+  const add = (s: Signal | null) => {
+    if (s && !signals.some((x) => x.id === s.id)) signals.push(s);
+  };
+  add(advisories(await queryOsv(name, version, deps.fetchJson)));
+  add(youngVersion(first));
+  add(newPackage(first));
+  for (const ctx of contexts) for (const signal of DIFF_SIGNALS) add(signal(ctx));
+
+  return verdictOf({ input, name, version, previous: first.prev ?? undefined, signals });
 }
 
 function verdictOf(r: Omit<CheckResult, "verdict">): CheckResult {
