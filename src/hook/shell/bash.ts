@@ -148,15 +148,30 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       stmt(c.x, { pipeline: own, redirects });
       stmt(c.y, { pipeline: own, redirects });
     } else if (c.type === "CallExpr") {
-      const words = (c.args ?? []).map((a: Node) => word(a));
+      const args: Node[] = c.args ?? [];
+      const words = args.map((a) => word(a));
       if (takesVariableName(words)) evaluates = true;
       const p = program(words);
       if (p?.prog && DECLARATIONS.has(p.prog)) concerns.add(`declares variables in a form Safehop does not read (${p.prog} run as a plain command)`);
-      for (const w of words) if (w.kind === "literal" && w.value.indexOf("=") > 0) checkName(w.value.slice(0, w.value.indexOf("=")));
+      // `NAME=value` arguments (env, command export), named even when the value is dynamic (`"PS4=$x"`).
+      for (const a of args) {
+        const pre = literalPrefix(a);
+        if (pre.indexOf("=") > 0) checkName(pre.slice(0, pre.indexOf("=")));
+      }
       if (p?.prog && (NAME_TAKERS.has(p.prog) || p.prog === "printf")) {
-        for (const a of p.rest) if (a !== undefined) checkName(CODE_VAR_OPTION.exec(a)?.[1] ?? a);
+        const { prog, rest } = p;
+        for (const a of rest) if (a !== undefined) checkName(CODE_VAR_OPTION.exec(a)?.[1] ?? a);
         // Values read from input are unknown text, like a substitution's output.
-        if (p.prog !== "printf" && p.prog !== "unset" && p.prog !== "wait") codeText = true;
+        if (prog !== "printf" && prog !== "unset" && prog !== "wait") codeText = true;
+        // A dynamic word could be the name (or, for printf, the -v flag itself).
+        const unnamed =
+          prog === "printf"
+            ? rest[0] === undefined || rest.some((a, k) => a !== undefined && /^-[a-zA-Z]*v$/.test(a) && rest[k + 1] === undefined)
+            : prog !== "unset" && prog !== "wait" && rest.some((a) => a === undefined);
+        if (unnamed) concerns.add("assigns a variable Safehop cannot name");
+        if ((prog === "mapfile" || prog === "readarray") && rest.some((a) => a !== undefined && /^-[A-Za-z0-9]*C/.test(a))) {
+          concerns.add(`runs a ${prog} callback as code, which Safehop does not check`);
+        }
       }
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
@@ -258,6 +273,33 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     if (parts.some((p: Node) => p.type !== "Lit")) return dynamic(text(body));
     const raw = parts.map((p: Node) => p.value).join("");
     return literal(quoted ? raw : raw.replace(/\\([$`\\\n])/g, (_m: string, c: string) => (c === "\n" ? "" : c)));
+  };
+
+  // The literal text a word starts with, up to its first dynamic part or glob character.
+  const literalPrefix = (w: Node): string => {
+    let out = "";
+    for (const [i, p] of (w.parts ?? []).entries()) {
+      if (p.type === "DblQuoted" && !p.dollar) {
+        for (const q of p.parts ?? []) {
+          if (q.type !== "Lit") return out;
+          out += q.value.replace(/\\([$`"\\\n])/g, (_m: string, c: string) => (c === "\n" ? "" : c));
+        }
+      } else if (p.type === "Lit") {
+        for (let k = 0; k < p.value.length; k++) {
+          const ch = p.value[k] as string;
+          if (ch === "\\") {
+            const n = p.value[++k];
+            if (n !== undefined && n !== "\n") out += n;
+          } else if ("*?[{".includes(ch) || (i === 0 && k === 0 && ch === "~")) return out;
+          else out += ch;
+        }
+      } else {
+        const v = part(p, i === 0, false);
+        if (v === null) return out;
+        out += v;
+      }
+    }
+    return out;
   };
 
   const word = (w: Node, assigned = false): Word => {

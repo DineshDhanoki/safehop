@@ -244,3 +244,32 @@ describe("parseBash, review fixes round 4", () => {
     expect((await parseBash('while read -r line; do echo "$line"; done < f')).concerns).toEqual([]);
   });
 });
+
+describe("parseBash, review fixes round 5", () => {
+  const c = async (cmd: string) => (await parseBash(cmd)).concerns.join();
+
+  it.each([[`printf -v "$v" '%s' x`], [`printf -v"$v" '%s' x`], [`read "$v" <<< x`], [`mapfile -t "$a" < f`], [`printf "$f" '%s' x`]])(
+    "asks when a builtin could assign a variable Safehop cannot name: %j",
+    async (cmd) => {
+      expect(await c(cmd)).toMatch(/cannot name/);
+    },
+  );
+
+  it.each([["mapfile -C 'n\\pm i evil' -c 1 a < f"], ["readarray -tC cb a < f"], ["mapfile -c1 -Ccb a < f"]])(
+    "asks when mapfile runs a callback: %j",
+    async (cmd) => {
+      expect(await c(cmd)).toMatch(/callback/);
+    },
+  );
+
+  it.each([[`env "BASH_ENV=$PWD/x" bash -c true`], [`env "PS4=$x" bash -xc true`], ["env BASH_ENV=/tmp/* bash -c true"]])(
+    "reads the name of a partly dynamic env assignment: %j",
+    async (cmd) => {
+      expect(await c(cmd)).toMatch(/run code/);
+    },
+  );
+
+  it.each([[`printf '%s\\n' "$x"`], ["read -r line < f"], ["mapfile -t lines < f"], [`env "FOO=$x" node a.js`]])("stays quiet on %j", async (cmd) => {
+    expect((await parseBash(cmd)).concerns).toEqual([]);
+  });
+});
