@@ -22,6 +22,7 @@ describe("parseSpec", () => {
   it.each([
     "github:a/b", "git+https://x/y.git", "https://x/y.tgz", "./local", "file:../x", "foo@npm:bar@1", "/abs/path",
     "evil/repo", "lodash@evil/lodash", "pkg.tgz", "~/x", "lodash@../evil", "lodash@a#b", "C:\\x\\y", "", "@scope",
+    "evil.tar-gz", "evil.tarxgz", "lodash@evil.tar-gz",
   ])(
     "marks %s as unverifiable",
     (raw) => {

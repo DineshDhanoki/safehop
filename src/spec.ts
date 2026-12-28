@@ -5,7 +5,9 @@ import type { PackageSpec } from "./types.js";
 // fetch from git, a URL or the filesystem, which Safehop cannot vouch for.
 const NAME = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
 const TAG = /^[a-z0-9][a-z0-9._-]*$/i;
-const TARBALL = /\.(tgz|tar\.gz|tar)$/i;
+// Same as npm-package-arg's file check, middle dot deliberately unescaped: npm treats
+// "x.tar-gz" as a local tarball, so we must not send it to the registry as a name.
+const TARBALL = /[.](?:tgz|tar.gz|tar)$/i;
 
 export function parseSpec(raw: string): PackageSpec {
   const at = raw.lastIndexOf("@");
