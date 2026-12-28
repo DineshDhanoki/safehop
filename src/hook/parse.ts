@@ -86,19 +86,27 @@ const EXPANSION = /\$\(|`|\$\{|\$[A-Za-z_]|<\(|%[A-Za-z_][A-Za-z0-9_]*%/;
 const CONFIG_VAR = /\b(npm_config_|yarn_|bun_config_|corepack_)[^\s=]*(registry|userconfig|globalconfig)[^\s=]*/i;
 const CONFIG_FILE = /\.npmrc|\.yarnrc|bunfig\.toml/i;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/** Command separators. A `&` inside a redirection (`2>&1`, `&>log`) is not one. */
-const SEGMENTS = /&&|\|\||\$\(|<\(|[;|\n()`]|(?<![<>])&(?!>)/;
-const PARTS = /&&|\|\||[;|\n]|(?<![<>])&(?!>)/;
-/** A redirection operator alone (its target is the next word) or with its target attached. */
-const REDIRECT = /^(\d+|\*|&)?(>>?|<)$/;
-const REDIRECT_GLUED = /^(\d+|\*|&)?(>>?|<)[^(]/;
+/** Command separators: every `&` and `|` splits, so nothing can hide inside a redirection. */
+const STRICT = { segments: /&&|\|\||\$\(|<\(|[;|&\n()`]/, parts: /&&|\|\||[;|&\n]/ };
+/** For plain commands only: the `&` of `2>&1`/`&>log` and the `|` of `>|` belong to a redirection. */
+const PLAIN = { segments: /&&|\|\||\$\(|<\(|[;\n()`]|(?<!>)\||(?<![<>])&(?!>)/, parts: /&&|\|\||[;\n]|(?<!>)\||(?<![<>])&(?!>)/ };
+type Splitters = typeof STRICT;
+/** Quotes and escapes (bash, PowerShell, cmd) can change what `>`, `&` and `#` mean. */
+const QUOTED_OR_ESCAPED = /["'`\\^]|<#/;
+/** Longer commands are not parsed at all, so parsing can never outlast the hook's deadline. */
+export const MAX_COMMAND_CHARS = 100_000;
+/** A redirection operator alone (its target is the next word) or with its target attached. Not `<<` or `<(`. */
+const REDIRECT = /^(\d+|\*|&)?(>>?|>\||<)$/;
+const REDIRECT_GLUED = /^(\d+|\*|&)?(>>?|>\||<)[^(<]/;
 
 const tool = (t: string) => (t.split(/[\\/]/).pop() ?? t).toLowerCase().replace(/\.(cmd|exe|ps1|bat)$/, "");
 const bareName = (spec: string) => (spec.startsWith("@") ? spec : (spec.split("@")[0] ?? spec));
 const isPmOrWrapper = (t: string) => PMS.has(tool(bareName(t))) || WRAPPERS.has(tool(bareName(t)));
 const official = (url: string) => url.replace(/\/+$/, "") === OFFICIAL_REGISTRY;
+const rawWords = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+const unquote = (t: string) => t.replace(/['"]/g, "");
 /** Whitespace words with every quote removed, as the shell joins `n"p"m` into `npm`. */
-const words = (s: string) => s.trim().split(/\s+/).map((t) => t.replace(/['"]/g, "")).filter(Boolean);
+const words = (s: string) => rawWords(s).map(unquote).filter(Boolean);
 /** A word with shell escapes removed (`n\pm`, `np^m`), for spotting a disguised package-manager name. */
 const squash = (t: string) => t.replace(/[\\^`]/g, "").toLowerCase();
 /** A package manager name as a word, even glued to other characters (`!npm`, `="npm`), but not inside a path. */
@@ -108,68 +116,61 @@ const addSpecs = (out: ParsedCommand, specs: string[]) => {
   for (const s of specs) out.specs.push(s);
 };
 
-/** Words with redirections and their targets removed: `> log`, `2>&1`, `2>/dev/null` install nothing. */
-function dropRedirects(tokens: string[]): string[] {
+/**
+ * Raw (still quoted) words with redirections and their targets removed: `> log`, `2>&1`, `2>/dev/null`
+ * install nothing. A quoted or escaped `">"` never matches, so it stays an argument.
+ */
+function dropRedirects(raw: string[], out?: ParsedCommand): string[] {
   const kept: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i] as string;
-    if (REDIRECT.test(t)) i++;
-    else if (!REDIRECT_GLUED.test(t)) kept.push(t);
+  for (let i = 0; i < raw.length; i++) {
+    const t = raw[i] as string;
+    if (REDIRECT.test(t)) {
+      if (i === raw.length - 1) out?.concerns.push(`ends with the redirection ${clean(t)} and no target, so Safehop cannot tell where the command stops`);
+      i++;
+    } else if (!REDIRECT_GLUED.test(t)) kept.push(t);
   }
   return kept;
 }
 
+const segmentWords = (segment: string, out: ParsedCommand) => dropRedirects(rawWords(segment), out).map(unquote).filter(Boolean);
+
 /**
- * Removes `# comments` outside quotes. A comment that mentions a package manager is kept, so shells that
- * quote differently (PowerShell has no backslash escape) can never hide a command behind a "comment".
+ * Removes `# comments`. Only called on commands with no quotes or escapes, so a `#` that starts a word
+ * always starts a comment. A comment that mentions a package manager is kept, to be checked.
  */
 function stripComments(cmd: string): string {
-  let out = "";
-  let quote: string | null = null;
-  for (let i = 0; i < cmd.length; i++) {
-    const c = cmd[i] as string;
-    if (quote !== null) {
-      if (c === "\\" && quote === '"') {
-        out += c + (cmd[i + 1] ?? "");
-        i++;
-        continue;
-      }
-      if (c === quote) quote = null;
-      out += c;
-      continue;
-    }
-    if (c === "\\") {
-      out += c + (cmd[i + 1] ?? "");
-      i++;
-      continue;
-    }
-    if (c === "'" || c === '"') quote = c;
-    if (c === "#" && (i === 0 || /\s/.test(cmd[i - 1] as string))) {
-      const nl = cmd.indexOf("\n", i);
-      const end = nl < 0 ? cmd.length : nl;
-      if (!mentionsPm(cmd.slice(i + 1, end)) && !/['"`]/.test(cmd.slice(i + 1, end))) {
-        i = end - 1;
-        continue;
-      }
-    }
-    out += c;
-  }
-  return out;
+  return cmd
+    .split("\n")
+    .map((line) => {
+      const m = /(^|\s)#/.exec(line);
+      if (m === null) return line;
+      const at = m.index + (m[1] as string).length;
+      return mentionsPm(line.slice(at + 1)) ? line : line.slice(0, at);
+    })
+    .join("\n");
 }
 
 export function parseInstallCommand(cmd: string): ParsedCommand {
   const out: ParsedCommand = { specs: [], concerns: [] };
-  const joined = stripComments(cmd.replace(/\\\r?\n/g, " ").replace(/`\r?\n/g, " "));
-  commandWideConcerns(joined, out);
-  for (const segment of joined.split(SEGMENTS)) parseSegment(words(segment), out, false);
+  if (cmd.length > MAX_COMMAND_CHARS) {
+    if (mentionsPm(cmd)) out.concerns.push(`the command is too long to check (${cmd.length} characters)`);
+    return out;
+  }
+  const joined = cmd.replace(/\\\r?\n/g, " ").replace(/`\r?\n/g, " ");
+  // Comment stripping and redirection-aware splitting only where no quote or escape can change an operator.
+  const plain = !QUOTED_OR_ESCAPED.test(joined);
+  const text = plain ? stripComments(joined) : joined;
+  const split = plain ? PLAIN : STRICT;
+  commandWideConcerns(text, split, out);
+  for (const segment of text.split(split.segments)) parseSegment(segmentWords(segment, out), out, false);
   out.concerns = [...new Set(out.concerns)];
   return out;
 }
 
 /** Checks that need the raw text: expansion inside a package manager call, piping into a shell, config redirection. */
-function commandWideConcerns(cmd: string, out: ParsedCommand): void {
-  for (const part of cmd.split(PARTS)) {
-    if (mentionsPm(part) && EXPANSION.test(dropRedirects(words(part)).join(" "))) {
+function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand): void {
+  for (const part of cmd.split(split.parts)) {
+    if (mentionsPm(part) && EXPANSION.test(dropRedirects(rawWords(part)).join(" "))) {
       out.concerns.push(`"${clean(part.trim())}" uses shell expansion, so Safehop cannot see what it installs`);
     }
     // Before splitting at parentheses: a non-install subcommand whose arguments mention a package manager.
@@ -185,16 +186,21 @@ function commandWideConcerns(cmd: string, out: ParsedCommand): void {
       }
     }
   }
-  if (mentionsPm(cmd)) {
-    for (const segment of cmd.split(SEGMENTS)) {
-      const toks = words(segment);
-      const head = toks.find((t) => !(RESERVED.has(t) || ASSIGNMENT.test(t) || t.startsWith("-") || ENV_SETTERS.has(tool(t)) || WRAPPERS.has(tool(t)) || PASS_THROUGH.has(tool(t))));
-      if (head !== undefined && EXPANSION.test(head) && !/^\$env:/i.test(head)) {
-        out.concerns.push(`runs a command named by a variable (${clean(head)}), so Safehop cannot see which program it is`);
-      }
+  // A program named by a variable (`$PM i x`, `sudo -u root $PM i x`) could be any package manager.
+  for (const segment of cmd.split(split.segments)) {
+    const toks = words(segment).filter((t) => !(RESERVED.has(t) || ASSIGNMENT.test(t) || ENV_SETTERS.has(tool(t))));
+    const head = toks[0];
+    const wrapped = head !== undefined && (WRAPPERS.has(tool(head)) || PASS_THROUGH.has(tool(head)));
+    const named = (wrapped ? toks.slice(1) : toks.slice(0, 1)).find((t) => EXPANSION.test(tool(t)) && !/^\$env:/i.test(t));
+    if (named !== undefined) {
+      out.concerns.push(`runs a command named by a variable (${clean(named)}), so Safehop cannot see which program it is`);
     }
+  }
+  const unescaped = (s: string) => mentionsPm(s.replace(/[\\^`]/g, "")) || mentionsPm(s.replace(/[\\^`]/g, " "));
+  if (/(^|\s|\d)<<-?/.test(cmd) && unescaped(cmd)) out.concerns.push("feeds a here-document or here-string, whose text Safehop cannot follow");
+  if (mentionsPm(cmd)) {
     for (const stage of cmd.split(/(?<!\|)\|(?!\|)/).slice(1)) {
-      const toks = words(stage.split(PARTS)[0] ?? "");
+      const toks = words(stage.split(split.parts)[0] ?? "");
       const head = toks.find((t) => !(ASSIGNMENT.test(t) || t.startsWith("-") || /^\d+$/.test(t) || PASS_THROUGH.has(tool(t))));
       if (head !== undefined && INTERPRETERS.has(tool(head))) {
         out.concerns.push(`pipes text that mentions a package manager into ${clean(tool(head))}, a shell or interpreter`);
@@ -214,8 +220,7 @@ function commandWideConcerns(cmd: string, out: ParsedCommand): void {
   if (CONFIG_FILE.test(cmd)) out.concerns.push("touches package-manager config (.npmrc, .yarnrc or bunfig.toml), which can redirect installs");
 }
 
-function parseSegment(allTokens: string[], out: ParsedCommand, viaXargs: boolean): void {
-  const tokens = dropRedirects(allTokens);
+function parseSegment(tokens: string[], out: ParsedCommand, viaXargs: boolean): void {
   let i = 0;
   while (i < tokens.length && RESERVED.has(tokens[i] as string)) i++;
   for (; i < tokens.length && ASSIGNMENT.test(tokens[i] as string); i++) envConcern(tokens[i] as string, out);
@@ -345,13 +350,14 @@ function parsePm(pm: string, rest: string[], out: ParsedCommand, viaXargs: boole
   if (CREATE[pm]?.has(sub)) {
     // Words after `--` are the initializer's own arguments (`npm create vite app -- --template react`).
     const end = args.indexOf("--");
-    const [initializer] = positionals(pm, end < 0 ? args : args.slice(0, end), out);
+    let [initializer] = positionals(pm, end < 0 ? args : args.slice(0, end), out);
+    if (initializer === undefined && end >= 0) initializer = args[end + 1];
     if (initializer !== undefined) out.specs.push(createPackage(initializer));
     return;
   }
   if (isPmOrWrapper(sub)) return parseSegment([sub, ...args], out, false);
-  if (pm === "npm" && sub === "pkg" && args[0] === "set" && args.some((t) => /(^|[.[])(dev|optional|peer|bundle|bundled)?dependencies\b/i.test(t))) {
-    out.concerns.push("npm pkg set edits dependencies, and Safehop does not check what a later bare install reads from package.json");
+  if (sub === "pkg" && args.find((t) => !t.startsWith("-")) === "set" && args.some((t) => /dependencies|overrides|resolutions/i.test(t))) {
+    out.concerns.push(`${pm} pkg set edits dependencies or overrides, and Safehop does not check what a later bare install reads from package.json`);
   }
   if (!KNOWN_SUBCOMMANDS.has(sub) && args.some((t) => !t.startsWith("-"))) {
     out.concerns.push(`${pm} ${clean(sub)} is not a subcommand Safehop knows; ${pm} may run it as a script or binary`);

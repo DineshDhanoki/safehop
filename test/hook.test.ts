@@ -370,6 +370,22 @@ describe("final review fixes: parser", () => {
     expect(specs(cmd)).toEqual(expected);
   });
 
+  it("still checks the initializer when it comes after --", () => {
+    expect(specs("npm create -- evil")).toEqual(["create-evil"]);
+    expect(specs("npm init -- @scope/app")).toEqual(["@scope/create-app"]);
+  });
+
+  it.each([
+    ["npm i >| log evil", ["evil"]],
+    ["npm i evil 2>| log", ["evil"]],
+  ])("treats >| as a redirection, not a pipe: %s", (cmd, expected) => {
+    expect(specs(cmd)).toEqual(expected);
+  });
+
+  it("asks when a redirection has no target", () => {
+    expect(concerns("npm i evil >")).toMatch(/redirection/);
+  });
+
   it("does not overflow the stack on a huge command", () => {
     expect(() => parseInstallCommand("npm i evil " + "a ".repeat(150000))).not.toThrow();
   });
@@ -412,5 +428,47 @@ describe("final review fixes: hook always decides", () => {
     const r = await runClaudeHook(input("npm i left-pad"), broken);
     expect(decision(r.stdout).permissionDecision).toBe("ask");
     expect(r.exitCode).toBe(0);
+  });
+});
+
+describe("final review fixes, round 2: quoting and escapes never hide an install", () => {
+  const specs = (cmd: string) => parseInstallCommand(cmd).specs;
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+  const checked = (cmd: string) => specs(cmd).includes("evil") || concerns(cmd) !== "";
+
+  it.each([
+    [`npm i ">" evil`],
+    [`echo hi \\>& npm i evil`],
+    [`echo hi ^>& npm i evil`],
+    [`echo "x>"& npm i evil`],
+    [`npm i left-pad\\ #x; npm i evil`],
+    ["npm i left-pad # note \\\nnpm i evil"],
+    ["npm i left-pad <# note #> evil"],
+  ])("still sees the install in %s", (cmd) => {
+    expect(specs(cmd)).toContain("evil");
+  });
+
+  it.each([`bash <<<"npm i evil"`, "bash <<<npm\\ i\\ evil", "sh <<EOF\nnpm i evil\nEOF"])("never stays silent on a here-string or heredoc: %s", (cmd) => {
+    expect(checked(cmd)).toBe(true);
+  });
+
+  it("asks about a variable command behind wrapper arguments", () => {
+    expect(concerns("sudo -u root $PM i evil")).toMatch(/variable/);
+  });
+
+  it("flags npm pkg set with flags first, and overrides", () => {
+    expect(concerns("npm pkg --json set dependencies.evil=1.0.0")).toMatch(/npm pkg set/);
+    expect(concerns("npm pkg set overrides.lodash=npm:evil@1")).toMatch(/npm pkg set/);
+  });
+
+  it("asks without parsing a command that is too long", () => {
+    expect(concerns("npm i " + "a".repeat(200_000))).toMatch(/too long/);
+    expect(parseInstallCommand("x".repeat(200_000)).concerns).toEqual([]);
+  });
+
+  it("scans many # characters in linear time", () => {
+    const start = Date.now();
+    parseInstallCommand("npm i left-pad # " + "npm #".repeat(19_000));
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });
