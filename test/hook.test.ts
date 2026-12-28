@@ -631,3 +631,17 @@ describe("final review fixes, round 7", () => {
     },
   );
 });
+
+describe("final review fixes, round 8", () => {
+  const checked = (cmd: string) => {
+    const r = parseInstallCommand(cmd);
+    return r.specs.includes("evil") || r.concerns.length > 0;
+  };
+
+  it.each([["echo hi # note \\\nnpm \\\ni evil"], ["echo hi # \\\nnpm i \\\nevil"]])(
+    "never lets a comment line's trailing backslash hide an install: %j",
+    (cmd) => {
+      expect(checked(cmd)).toBe(true);
+    },
+  );
+});

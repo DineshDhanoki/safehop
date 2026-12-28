@@ -173,9 +173,18 @@ export function parseInstallCommand(cmd: string): ParsedCommand {
   const bash = text.replace(/(\\+)\n/g, (m, run: string) => (run.length % 2 ? run.slice(1) : m));
   const powershell = text.replace(/(`+)\n/g, (m, run: string) => (run.length % 2 ? run.slice(1) : m));
   const results = [...new Set([joined, broken, bash, powershell])].map((r) => parseText(r, cmd));
-  // A reading that keeps the other shell's continuation character leaves it as a word (`\`); no package has that name.
-  const specs = results.flatMap((r) => r.specs).filter((spec) => !/^[\\`]+$/.test(spec));
-  return { specs: [...new Set(specs)], concerns: [...new Set(results.flatMap((r) => r.concerns))] };
+  const all = results.flatMap((r) => r.specs);
+  // A reading that keeps the other shell's continuation character leaves it as a word (`\`); no package has that
+  // name. Drop it only when another reading found the real packages; otherwise the install went unread.
+  const specs = all.filter((spec) => !/^[\\`]+$/.test(spec));
+  const concerns = results.flatMap((r) => r.concerns);
+  if (specs.length === 0 && all.length > 0) concerns.push("an install continues onto a line Safehop could not follow");
+  // A comment ending in `\` does not continue in bash, but does in no reading above; any such line asks.
+  const commentContinues = text.split("\n").some((line) => /[\\`]$/.test(line) && /(^|[ \t])#/.test(line));
+  if (commentContinues && (mentionsPm(joined) || mentionsPm(broken))) {
+    concerns.push("a comment line ends in a line continuation, which shells read differently");
+  }
+  return { specs: [...new Set(specs)], concerns: [...new Set(concerns)] };
 }
 
 function parseText(joined: string, cmd: string): ParsedCommand {
