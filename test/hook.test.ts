@@ -556,3 +556,40 @@ describe("final review fixes, round 4", () => {
     expect(concerns(`git commit -m "PM=npm"`)).toBe("");
   });
 });
+
+describe("final review fixes, round 5", () => {
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+
+  it.each([
+    ["npm\u0085i evil"],
+    ["npm i left-pad\u0085npm i evil"],
+    ["npm i left-pad\u0001 evil"],
+    ["npm i left-pad\u009b evil"],
+  ])("asks on NEL and other control characters: %j", (cmd) => {
+    expect(concerns(cmd)).toMatch(/unusual whitespace/);
+  });
+
+  it.each([
+    [`export H"OME"=/tmp/x; $HOME/bin/tool`],
+    ["export H\\OME=/tmp/x; $HOME/bin/tool"],
+    ["printf -v $V /tmp/x; $HOME/bin/tool"],
+    [`Set-Variable -Name ("HO"+"ME") -Value x; & $HOME/bin/tool`],
+  ])("asks when the command could set a path variable in a disguised way: %j", (cmd) => {
+    expect(concerns(cmd)).toMatch(/variable/);
+  });
+
+  it.each([[`PM="x npm" make deps`], ["PM=x\\ npm make deps"], [`$env:PM = "x pnpm"`]])(
+    "reads the whole quoted or escaped assignment value: %j",
+    (cmd) => {
+      expect(concerns(cmd)).toMatch(/assigns/);
+    },
+  );
+
+  it("keeps everyday commands quiet", () => {
+    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
+    expect(concerns("cd $HOME && $HOME/bin/tool")).toBe("");
+    expect(concerns("NODE_ENV=test npm test")).toBe("");
+    expect(concerns(`MSG="hello world" node x.js`)).toBe("");
+    expect(concerns(`git commit -m "PM=npm"`)).toBe("");
+  });
+});

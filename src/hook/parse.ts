@@ -97,11 +97,15 @@ const QUOTED_OR_ESCAPED = /["'`\\^]|<#/;
  * Shells split words only at space, tab and newline (CRLF is normalized first). Any other whitespace, a lone
  * carriage return (a line break to PowerShell) or an invisible character is suspect.
  */
-const UNUSUAL_SPACE = /[^\S \t\n]|[\u180e\u200b-\u200d\u2060]/;
+const UNUSUAL_SPACE = /[^\S \t\n]|[\x00-\x08\x0e-\x1f\x7f-\x9f\u180e\u200b-\u200d\u2060]/g;
 /** Substitutions run wherever they appear, even inside a redirection target. */
 const SUBSTITUTION = /\$\(|`|\$\{|<\(|>\(/;
 /** `$HOME/bin/tool`: a well-known path variable followed by a literal path names a fixed program. */
 const VAR_PATH = /^\$([A-Za-z_][A-Za-z0-9_]*)(\/[^$`{}()\\/]+)+$/;
+/** Commands that set a variable whose name they may compute, so the name cannot be seen in the text. */
+const VAR_SETTERS = /(^|[\s;&|(){}])(export|declare|typeset|local|readonly|read|printf|eval|set|unset|source|\.|set-variable|new-variable|sv|nv|set-item|si|new-item|ni|clear-variable|remove-variable)(?=$|[\s;&|(){}=])|variable:/i;
+/** Words with quotes and escapes kept inside them: `A="x y"`, `A=x\ y`, `'it''s'`. */
+const QUOTED_WORD = /(?:\\.|`.|[^\s"'\\`]+|"(?:\\.|[^"\\])*"?|'[^']*'?)+/gs;
 const PATH_VARS = new Set(["home", "pwd", "oldpwd", "tmpdir", "userprofile", "appdata", "localappdata", "xdg_config_home", "xdg_data_home", "xdg_cache_home"]);
 /** Longer commands are not parsed at all, so parsing can never outlast the hook's deadline. */
 export const MAX_COMMAND_CHARS = 100_000;
@@ -182,7 +186,9 @@ function parseText(joined: string, cmd: string): ParsedCommand {
   if (!plain && /&>|>&/.test(joined) && mentionsPm(joined)) {
     out.concerns.push("combines quoting or escapes with a &> or >& redirection, which Safehop cannot split reliably");
   }
-  if (UNUSUAL_SPACE.test(joined) && mentionsPm(joined)) {
+  // Checked with the odd characters read as spaces: `npm<NEL>i evil` names npm to a shell that splits there.
+  const spaced = joined.replace(UNUSUAL_SPACE, " ");
+  if (spaced !== joined && mentionsPm(spaced)) {
     out.concerns.push("contains unusual whitespace or control characters, which shells and Safehop may split differently");
   }
   const text = plain ? stripComments(joined) : joined;
@@ -197,8 +203,11 @@ function parseText(joined: string, cmd: string): ParsedCommand {
 function fixedPath(t: string, cmd: string): boolean {
   const name = VAR_PATH.exec(t)?.[1];
   if (name === undefined || !PATH_VARS.has(name.toLowerCase())) return false;
+  // Quotes and escapes vanish before a shell reads a name: `export H"OME"=x` sets HOME.
+  const plainText = cmd.replace(/["'\\`^]/g, "");
+  if (VAR_SETTERS.test(plainText.replace(/\$[A-Za-z_][A-Za-z0-9_]*/g, ""))) return false;
   const uses = new RegExp(`\\$\\{?${name}\\b`, "gi");
-  return !new RegExp(`\\b${name}\\b`, "i").test(cmd.replace(uses, ""));
+  return !new RegExp(`\\b${name}\\b`, "i").test(plainText.replace(uses, ""));
 }
 
 /** [name, value] of each assignment a segment makes: `A=1 cmd`, `export A=1`, PowerShell `$env:A = 1`. */
@@ -251,7 +260,7 @@ function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand):
     if (named !== undefined) {
       out.concerns.push(`runs a command named by a variable (${clean(named)}), so Safehop cannot see which program it is`);
     }
-    const assigned = assignedValues(words(segment)).find(([, value]) => mentionsPm(value));
+    const assigned = assignedValues(segment.match(QUOTED_WORD) ?? []).find(([, value]) => mentionsPm(value.replace(/["']|\\(?=.)|`(?=.)/g, "")));
     if (assigned !== undefined) {
       out.concerns.push(`assigns ${clean(assigned[0])} a value that names a package manager, which a later command could run`);
     }
