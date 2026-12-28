@@ -1,6 +1,6 @@
 # Safehop: real shell parsers for the install hook
 
-Status: draft for approval, 2026-12-29.
+Status: approved by the user, 2026-12-29.
 
 ## Why
 
@@ -132,7 +132,7 @@ hook stdin -> tool_name + command
 - How the PowerShell JSON script is laid out.
 - Whether `ShellScript.pipelines` also keeps `&&`/`||` grouping. Not needed by any rule above.
 
-## Calls I made (not discussed with the user)
+## Decided rules (proposed by Claude, confirmed by the user 2026-12-29)
 
 - Function bodies count as run, so a defined-but-uncalled function still gets checked.
 - `$'...'` containing escapes counts as dynamic rather than being decoded.
