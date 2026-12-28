@@ -506,3 +506,53 @@ describe("final review fixes, round 3", () => {
     expect(specs("npm i left-pad \\\n  zod")).toEqual(["left-pad", "zod"]);
   });
 });
+
+describe("final review fixes, round 4", () => {
+  const specs = (cmd: string) => parseInstallCommand(cmd).specs;
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+  const checked = (cmd: string) => specs(cmd).includes("evil") || concerns(cmd) !== "";
+
+  it.each([
+    // An escaped backslash (`\\`) before a newline is literal; the newline still ends the command.
+    ["echo foo\\\\\nnpm i evil"],
+    // A trailing backslash does not continue a comment line.
+    ["# note \\\nnpm i evil"],
+    // PowerShell has no backslash continuation: the second line runs.
+    ["Write-Output foo\\\nnpm i evil"],
+    // In bash a backtick before a newline opens a command substitution, not a continuation.
+    ["echo a`\nnpm i evil`"],
+  ])("never lets a line break hide an install: %j", (cmd) => {
+    expect(checked(cmd)).toBe(true);
+  });
+
+  it.each([
+    ["npm i left-pad\uFEFF# ; x i evil"],
+    ["npm i left-pad # \rnpm i evil"],
+    ["npm i left-pad\u200b evil"],
+  ])("asks on invisible or stray control characters: %j", (cmd) => {
+    expect(concerns(cmd)).toMatch(/unusual whitespace/);
+  });
+
+  it.each([
+    [`D="npm i evil #"; $D/x`],
+    ["HOME=/tmp/x; $HOME/bin/tool"],
+    ["export HOME=/tmp/x && $HOME/bin/tool"],
+    ["$X/bin/tool"],
+  ])("asks when a variable path could have been set by the command itself: %j", (cmd) => {
+    expect(concerns(cmd)).toMatch(/variable|package manager/);
+  });
+
+  it("asks when an assignment names a package manager", () => {
+    expect(concerns("PM=npm make deps")).toMatch(/assigns/);
+    expect(concerns("$env:PM = 'pnpm'")).toMatch(/assigns/);
+  });
+
+  it("keeps everyday commands quiet", () => {
+    expect(specs("npm i left-pad \\\n  zod")).toEqual(["left-pad", "zod"]);
+    expect(concerns("npm i left-pad \\\n  zod")).toBe("");
+    expect(concerns("$HOME/.local/bin/foo --version")).toBe("");
+    expect(concerns("npm test\r\n")).toBe("");
+    expect(concerns("NODE_ENV=test npm test")).toBe("");
+    expect(concerns(`git commit -m "PM=npm"`)).toBe("");
+  });
+});

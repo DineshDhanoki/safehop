@@ -93,12 +93,16 @@ const PLAIN = { segments: /&&|\|\||\$\(|<\(|[;\n()`]|(?<!>)\||(?<![<>])&(?!>)/, 
 type Splitters = typeof STRICT;
 /** Quotes and escapes (bash, PowerShell, cmd) can change what `>`, `&` and `#` mean. */
 const QUOTED_OR_ESCAPED = /["'`\\^]|<#/;
-/** Shells split words only at space, tab and newline; anything else that looks like space is suspect. */
-const UNUSUAL_SPACE = /[\v\f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+/**
+ * Shells split words only at space, tab and newline (CRLF is normalized first). Any other whitespace, a lone
+ * carriage return (a line break to PowerShell) or an invisible character is suspect.
+ */
+const UNUSUAL_SPACE = /[^\S \t\n]|[\u180e\u200b-\u200d\u2060]/;
 /** Substitutions run wherever they appear, even inside a redirection target. */
 const SUBSTITUTION = /\$\(|`|\$\{|<\(|>\(/;
-/** `$HOME/bin/tool`: a plain variable followed by a literal path names a fixed program. */
-const VAR_PATH = /^\$[A-Za-z_][A-Za-z0-9_]*(\/[^$`{}()\\/]+)+$/;
+/** `$HOME/bin/tool`: a well-known path variable followed by a literal path names a fixed program. */
+const VAR_PATH = /^\$([A-Za-z_][A-Za-z0-9_]*)(\/[^$`{}()\\/]+)+$/;
+const PATH_VARS = new Set(["home", "pwd", "oldpwd", "tmpdir", "userprofile", "appdata", "localappdata", "xdg_config_home", "xdg_data_home", "xdg_cache_home"]);
 /** Longer commands are not parsed at all, so parsing can never outlast the hook's deadline. */
 export const MAX_COMMAND_CHARS = 100_000;
 /** A redirection operator alone (its target is the next word) or with its target attached. Not `<<` or `<(`. */
@@ -157,13 +161,22 @@ function stripComments(cmd: string): string {
 }
 
 export function parseInstallCommand(cmd: string): ParsedCommand {
-  const out: ParsedCommand = { specs: [], concerns: [] };
   if (cmd.length > MAX_COMMAND_CHARS) {
-    out.concerns.push(`the command is too long to check (${cmd.length} characters)`);
-    return out;
+    return { specs: [], concerns: [`the command is too long to check (${cmd.length} characters)`] };
   }
-  // The shell removes a line continuation entirely, even inside a word: `n\<newline>pm` is `npm`.
-  const joined = cmd.replace(/\\\r?\n/g, "").replace(/`\r?\n/g, "");
+  const text = cmd.replace(/\r\n/g, "\n");
+  // Whether `\` or a backtick before a newline joins two lines depends on the shell (bash vs PowerShell), on an
+  // escaped backslash before it, and on whether it ends a comment. Read it both ways and keep everything found.
+  const joined = text.replace(/\\\n/g, "").replace(/`\n/g, "");
+  const broken = text.replace(/\\\n/g, "\n").replace(/`\n/g, "\n");
+  const a = parseText(joined, cmd);
+  if (broken === joined) return a;
+  const b = parseText(broken, cmd);
+  return { specs: [...new Set([...a.specs, ...b.specs])], concerns: [...new Set([...a.concerns, ...b.concerns])] };
+}
+
+function parseText(joined: string, cmd: string): ParsedCommand {
+  const out: ParsedCommand = { specs: [], concerns: [] };
   // Comment stripping and redirection-aware splitting only where no quote or escape can change an operator.
   const plain = !QUOTED_OR_ESCAPED.test(cmd);
   if (!plain && /&>|>&/.test(joined) && mentionsPm(joined)) {
@@ -177,6 +190,32 @@ export function parseInstallCommand(cmd: string): ParsedCommand {
   commandWideConcerns(text, split, out);
   for (const segment of text.split(split.segments)) parseSegment(segmentWords(segment, out), out, false);
   out.concerns = [...new Set(out.concerns)];
+  return out;
+}
+
+/** `$HOME/bin/tool`, as long as the command never mentions HOME other than to expand it (no `HOME=`, `export HOME`). */
+function fixedPath(t: string, cmd: string): boolean {
+  const name = VAR_PATH.exec(t)?.[1];
+  if (name === undefined || !PATH_VARS.has(name.toLowerCase())) return false;
+  const uses = new RegExp(`\\$\\{?${name}\\b`, "gi");
+  return !new RegExp(`\\b${name}\\b`, "i").test(cmd.replace(uses, ""));
+}
+
+/** [name, value] of each assignment a segment makes: `A=1 cmd`, `export A=1`, PowerShell `$env:A = 1`. */
+function assignedValues(toks: string[]): [string, string][] {
+  const rest = toks.filter((t) => !RESERVED.has(t));
+  const ps = /^\$env:([A-Za-z_][A-Za-z0-9_]*)(=.*)?$/i.exec(rest[0] ?? "");
+  if (ps) {
+    const value = ps[2] !== undefined ? ps[2].slice(1) : rest[1] === "=" ? (rest[2] ?? "") : (rest[1] ?? "").startsWith("=") ? (rest[1] as string).slice(1) : undefined;
+    return value === undefined ? [] : [[`$env:${ps[1]}`, value]];
+  }
+  const start = rest[0] !== undefined && ENV_SETTERS.has(tool(rest[0])) ? 1 : 0;
+  const out: [string, string][] = [];
+  for (const t of rest.slice(start)) {
+    if (!ASSIGNMENT.test(t)) break;
+    const at = t.indexOf("=");
+    out.push([t.slice(0, at), t.slice(at + 1)]);
+  }
   return out;
 }
 
@@ -208,9 +247,13 @@ function commandWideConcerns(cmd: string, split: Splitters, out: ParsedCommand):
     const candidates = wrapped ? toks.slice(1) : toks.slice(0, 1);
     // `$env:X = 1` assigns in PowerShell; `& $env:X i evil` runs whatever $env:X names.
     const envAssignment = (k: number) => /^\$env:[A-Za-z_][A-Za-z0-9_]*=/i.test(toks[first + k] as string) || (toks[first + k + 1] ?? "").startsWith("=");
-    const named = candidates.find((t, k) => EXPANSION.test(t) && !VAR_PATH.test(t) && !(/^\$env:/i.test(t) && envAssignment(k)));
+    const named = candidates.find((t, k) => EXPANSION.test(t) && !fixedPath(t, cmd) && !(/^\$env:/i.test(t) && envAssignment(k)));
     if (named !== undefined) {
       out.concerns.push(`runs a command named by a variable (${clean(named)}), so Safehop cannot see which program it is`);
+    }
+    const assigned = assignedValues(words(segment)).find(([, value]) => mentionsPm(value));
+    if (assigned !== undefined) {
+      out.concerns.push(`assigns ${clean(assigned[0])} a value that names a package manager, which a later command could run`);
     }
   }
   const unescaped = (s: string) => mentionsPm(s.replace(/[\\^`]/g, "")) || mentionsPm(s.replace(/[\\^`]/g, " "));
