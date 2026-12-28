@@ -11,7 +11,8 @@ npm test
 npm run build
 ```
 
-Run the CLI from source with `npm run dev -- check left-pad`.
+Run the CLI from source with `npm run dev -- check left-pad`. The entry point is `src/bin.ts`; the
+commands live in `src/cli.ts`.
 
 Tests replay recorded registry and OSV responses from `fixtures/`, so they run offline and give the same
 result every time. To replay them yourself:

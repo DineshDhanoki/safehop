@@ -26,5 +26,7 @@ Only the latest release gets fixes.
 
 ## Release integrity
 
-Releases are published from CI with npm trusted publishing and a provenance attestation. A Safehop
-version on npm without provenance was not published by this project's CI.
+Releases are published to npm by the maintainer with two-factor authentication. Moving releases to CI
+with npm trusted publishing and a provenance attestation is planned; this section will name the first
+version published that way. From that version on, a Safehop release without provenance was not
+published by this project's CI.

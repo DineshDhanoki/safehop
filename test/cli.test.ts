@@ -69,3 +69,29 @@ describe("safehop hook claude", () => {
     expect((await run(["hook", "cursor"])).code).toBe(2);
   });
 });
+
+describe("safehop hook claude never exits without a decision", () => {
+  it("asks when stdin cannot be read", async () => {
+    let out = "";
+    const code = await main(["hook", "claude"], env, {
+      out: (s) => (out += s),
+      err: () => {},
+      readStdin: async () => {
+        throw new Error("EPIPE");
+      },
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask");
+  });
+
+  it("asks when SAFEHOP_NOW is invalid", async () => {
+    let out = "";
+    const code = await main(["hook", "claude"], { ...env, SAFEHOP_NOW: "nope" }, {
+      out: (s) => (out += s),
+      err: () => {},
+      readStdin: async () => JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm i left-pad" } }),
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask");
+  });
+});

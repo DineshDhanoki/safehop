@@ -25,4 +25,4 @@ jobs:
       - run: npm test
       # Dogfood: Safehop checks the exact dependency versions it ships with, against the live registry.
       - name: safehop check own dependencies
-        run: node dist/cli.js check $(node -p "Object.entries(require('./package.json').dependencies).map(([n, v]) => n + '@' + v).join(' ')") --strict
+        run: node dist/bin.js check $(node -p "Object.entries(require('./package.json').dependencies).map(([n, v]) => n + '@' + v).join(' ')") --strict

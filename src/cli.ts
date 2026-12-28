@@ -1,10 +1,7 @@
-#!/usr/bin/env node
-import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { checkPackage, UsageError, type CheckDeps } from "./fixsafety/check.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { runClaudeHook } from "./hook/claude.js";
+import { hookFailure, runClaudeHook } from "./hook/claude.js";
 import { createServer } from "./mcp/server.js";
 import { realFetchJson, replayFetchJson } from "./intel/http.js";
 import { toJson, toTerminal, worstVerdict } from "./report/format.js";
@@ -52,10 +49,14 @@ export async function main(argv: string[], env: Env, io: Io = stdio): Promise<nu
       return 0;
     }
     if (command === "hook" && rest[0] === "claude" && rest.length === 1) {
-      const deps = depsFromEnv(env);
-      const { stdout, exitCode } = await runClaudeHook(await (io.readStdin ?? readProcessStdin)(), deps);
-      io.out(stdout);
-      return exitCode;
+      let result;
+      try {
+        result = await runClaudeHook(await (io.readStdin ?? readProcessStdin)(), depsFromEnv(env));
+      } catch (err) {
+        result = hookFailure(err);
+      }
+      io.out(result.stdout);
+      return result.exitCode;
     }
     io.err(USAGE);
     return 2;
@@ -87,16 +88,4 @@ async function check(args: string[], env: Env, io: Io): Promise<number> {
   if (worst === "unknown") return 2;
   if (worst === "block" || (worst === "warn" && values.strict)) return 1;
   return 0;
-}
-
-const invokedDirectly = (() => {
-  try {
-    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    return false;
-  }
-})();
-
-if (invokedDirectly) {
-  main(process.argv.slice(2), process.env).then((code) => process.exit(code));
 }

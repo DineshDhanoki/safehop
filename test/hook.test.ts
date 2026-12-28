@@ -314,3 +314,103 @@ describe("runClaudeHook", () => {
     expect(decision((await runClaudeHook("not json", deps)).stdout).permissionDecision).toBe("ask");
   });
 });
+
+describe("final review fixes: parser", () => {
+  const specs = (cmd: string) => parseInstallCommand(cmd).specs;
+  const concerns = (cmd: string) => parseInstallCommand(cmd).concerns.join(" | ");
+
+  it.each([
+    ["npm install left-pad@1.3.0 > install.log", ["left-pad@1.3.0"]],
+    ["npm install left-pad@1.3.0 2>&1 | tail -5", ["left-pad@1.3.0"]],
+    ["npm install > /dev/null 2>&1", []],
+    ["npm i left-pad >>out.txt 2>/dev/null", ["left-pad"]],
+    ["npm i left-pad # add the dep", ["left-pad"]],
+    ["npm i left-pad 2>$null", ["left-pad"]],
+    ["npm create vite@latest my-app -- --template react", ["create-vite@latest"]],
+  ])("ignores redirects, comments and initializer arguments: %s", (cmd, expected) => {
+    expect(specs(cmd)).toEqual(expected);
+  });
+
+  it("does not raise a concern for create arguments after --", () => {
+    expect(concerns("npm create vite@latest my-app -- --template react")).toBe("");
+  });
+
+  it("does not drop a command hidden behind a quoted #", () => {
+    expect(specs(`echo "a #" ; npm i evil`)).toEqual(["evil"]);
+    expect(specs(`echo 'x # y' && npm i evil`)).toEqual(["evil"]);
+  });
+
+  it.each(["PM=pnpm; $PM add evil", "PM=npm && $PM install evil", "pm=npm; ${pm} i evil", "export PM=npm; sudo $PM i evil"])(
+    "asks when a variable names the command: %s",
+    (cmd) => {
+      expect(concerns(cmd)).toMatch(/variable/);
+    },
+  );
+
+  it("asks when npm pkg set edits dependencies before an install", () => {
+    expect(concerns("npm pkg set dependencies.evil=1.0.0 && npm install")).toMatch(/dependencies/);
+    expect(concerns("npm pkg set devDependencies.evil=1.0.0")).toMatch(/dependencies/);
+    expect(concerns("npm pkg set scripts.test=vitest")).toBe("");
+  });
+
+  it.each(["yarn add -C evil", "yarn add -F evil"])("does not treat yarn's boolean -C/-F as taking a value: %s", (cmd) => {
+    expect(specs(cmd)).toEqual(["evil"]);
+  });
+
+  it("keeps -C and -F as value flags for pnpm and -C for npm", () => {
+    expect(specs("pnpm add -C app evil")).toEqual(["evil"]);
+    expect(specs("pnpm add -F web evil")).toEqual(["evil"]);
+    expect(specs("npm i -C app evil")).toEqual(["evil"]);
+  });
+
+  it.each([
+    ["npm i a 2>&1 evil", ["a", "evil"]],
+    ["npm i a &>log evil", ["a", "evil"]],
+  ])("does not split a command at the & of a redirection: %s", (cmd, expected) => {
+    expect(specs(cmd)).toEqual(expected);
+  });
+
+  it("does not overflow the stack on a huge command", () => {
+    expect(() => parseInstallCommand("npm i evil " + "a ".repeat(150000))).not.toThrow();
+  });
+});
+
+describe("final review fixes: hook always decides", () => {
+  const deps = { fetchJson: replayFetchJson("fixtures"), now: new Date("2026-12-28T12:00:00Z") };
+  const input = (command: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+  const decision = (stdout: string) =>
+    (JSON.parse(stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } }).hookSpecificOutput;
+
+  it("asks instead of hanging when checks pass the deadline", async () => {
+    const never: FetchJson = () => new Promise(() => {});
+    const r = await runClaudeHook(input("npm i left-pad"), { ...deps, fetchJson: never }, { deadlineMs: 50 });
+    const d = decision(r.stdout);
+    expect(d.permissionDecision).toBe("ask");
+    expect(d.permissionDecisionReason).toMatch(/timed out/);
+  }, 2000);
+
+  it("asks without checking when a command names too many packages", async () => {
+    let calls = 0;
+    const counting: FetchJson = async (url) => {
+      calls++;
+      return deps.fetchJson(url);
+    };
+    const cmd = "npm i " + Array.from({ length: 60 }, (_, k) => `pkg${k}`).join(" ");
+    const d = decision((await runClaudeHook(input(cmd), { ...deps, fetchJson: counting })).stdout);
+    expect(d.permissionDecision).toBe("ask");
+    expect(d.permissionDecisionReason).toMatch(/too many/);
+    expect(calls).toBe(0);
+  });
+
+  it("asks on a huge command instead of crashing", async () => {
+    const d = decision((await runClaudeHook(input("npm i evil " + "a ".repeat(150000)), deps)).stdout);
+    expect(d.permissionDecision).toBe("ask");
+  });
+
+  it("asks when checking throws unexpectedly", async () => {
+    const broken = { fetchJson: deps.fetchJson, get now(): Date { throw new TypeError("boom"); } };
+    const r = await runClaudeHook(input("npm i left-pad"), broken);
+    expect(decision(r.stdout).permissionDecision).toBe("ask");
+    expect(r.exitCode).toBe(0);
+  });
+});

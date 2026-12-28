@@ -7,8 +7,9 @@
 
 AI coding agents run `npm install` without a human reading what they install. Most supply-chain attacks
 on npm look the same from the outside: a hijacked maintainer account publishes a fresh version that adds
-an install script, drops its provenance attestation, or comes from a new publisher. Safehop checks the
-exact versions npm would install, against the public registry and OSV, before the install runs.
+an install script, drops its provenance attestation, or comes from a new publisher. Safehop checks every
+version npm could pick for the packages a command names, against the public registry and OSV, before the
+install runs.
 
 No signup, no API key, no telemetry. Safehop never runs install scripts or package code.
 
@@ -28,8 +29,8 @@ BLOCK   safehop-demo-axioslike@1.1.1
         - 1.1.1 adds a dependency not in 1.1.0: plain-crypto-js
 ```
 
-(`safehop-demo-axioslike` is a synthetic test package that lives in `fixtures/`. Replay this exact
-output with `SAFEHOP_FIXTURES=fixtures SAFEHOP_NOW=2026-12-28T12:00:00Z`.)
+(`safehop-demo-axioslike` is a synthetic test package that lives in `fixtures/`. To replay this exact
+output from a clone of this repo, run `SAFEHOP_FIXTURES=fixtures SAFEHOP_NOW=2026-12-28T12:00:00Z npm run dev -- check ...`.)
 
 Pass a bare name (`left-pad`) and Safehop checks every version npm could pick for it.
 
@@ -39,7 +40,8 @@ Pass a bare name (`left-pad`) and Safehop checks every version npm could pick fo
 | 1 | at least one block (or warn, with `--strict`) |
 | 2 | at least one unknown (could not check), or a usage error |
 
-`--json` prints machine-readable results.
+`--json` prints machine-readable results. Use `--strict` in CI: git, URL and file specs can't be
+looked up, so they are `warn`, and only `--strict` turns a warn into a failing exit code.
 
 ### 2. Claude Code hook (recommended for agents)
 
@@ -74,7 +76,8 @@ Then add this to `~/.claude/settings.json` (all projects) or `.claude/settings.j
 | warn, unknown, or a command Safehop cannot fully read | you are asked to approve |
 | ok | nothing; your normal permission settings apply |
 
-A network failure never silently lets an install through: it becomes a question to you.
+A network failure, a check that takes longer than 25 seconds, or an error inside Safehop never silently
+lets an install through: each one becomes a question to you.
 
 ### 3. MCP server (any MCP client)
 
@@ -108,11 +111,13 @@ compares each one with the version before it and with the last version older tha
 | `size-jump` | warn | more than doubles in unpacked size (and grows by over 100 KB) |
 | `new-package` | warn | the package itself is less than 30 days old |
 | `advisory` | warn | the version has known vulnerabilities in OSV |
-| `unverifiable`, `network` | unknown | Safehop couldn't check it, so it never says ok |
+| `unverifiable` | warn | a git, URL, file or alias spec that can't be looked up on the registry; `unknown` when a range could resolve to more than 5 versions |
+| `network` | unknown | the registry or OSV couldn't be reached, so Safehop never says ok |
 
 **Takeover rule:** a version under 72 hours old that also adds an install script, drops provenance or
-changes publisher is **blocked**, not warned. That combination is what the event-stream (2018) and
-ua-parser-js (2021) attacks looked like.
+changes publisher is **blocked**, not warned. That combination is what the ua-parser-js (2021) hijack
+looked like. The event-stream (2018) attack came from a maintainer who had been handed the package weeks
+earlier, so its malicious 3.3.6 shows a `new-dependency` warning rather than a block.
 
 ## Limits
 
@@ -125,10 +130,17 @@ Safehop is honest about what it does not do:
   [fixtures/README.md](fixtures/README.md).
 - **The hook reads commands; it is not a shell.** Commands it cannot fully follow (shell expansion,
   `eval`, piping into an interpreter, unusual flags) are sent to you to approve, not allowed.
+- **Installs with no package names are not checked.** `npm install`, `npm ci`, `pnpm install` and `yarn`
+  install what package.json and the lockfile say. An agent that edits package.json and then runs a bare
+  `npm install` is not stopped (`npm pkg set dependencies.…` on the command line is flagged).
+- **Only the named packages are checked, not their dependencies.** A new dependency is reported as a
+  `new-dependency` signal, but its own versions aren't checked yet.
 - **Indirect installs are not seen.** If an agent writes a script that installs packages and then runs
   it, the hook sees only `node script.js`.
 - **Project `.npmrc` registry settings are not read.** Safehop checks the public npm registry. Registry
   flags and environment variables on the command itself are detected and sent to you to approve.
+- **Private packages are denied.** A package that exists only on a private registry is `not-found` on the
+  public one, so the hook denies it.
 
 ## How it compares
 
