@@ -4,13 +4,14 @@ import { AGE_WARN_HOURS } from "./signals.js";
 
 /** Picks the version npm would install: dist-tag, exact, then `latest` if it satisfies the range, then the highest match. */
 export function resolveVersion(p: Packument, range: string): { version: string } | { unpublished: string } | null {
-  const tagged = p["dist-tags"][range];
-  if (tagged && p.versions[tagged]) return { version: tagged };
-  if (p.versions[range]) return { version: range };
-  if (semver.valid(range) && p.time[range]) return { unpublished: range };
+  const own = (o: object, k: string) => Object.hasOwn(o, k);
+  const tagged = own(p["dist-tags"], range) ? p["dist-tags"][range] : undefined;
+  if (tagged && own(p.versions, tagged)) return { version: tagged };
+  if (own(p.versions, range)) return { version: range };
+  if (semver.valid(range) && own(p.time, range)) return { unpublished: range };
   if (semver.validRange(range) === null) return null;
   const latest = p["dist-tags"].latest;
-  if (latest && p.versions[latest] && semver.satisfies(latest, range)) return { version: latest };
+  if (latest && own(p.versions, latest) && semver.satisfies(latest, range)) return { version: latest };
   const best = semver.maxSatisfying(Object.keys(p.versions), range);
   return best ? { version: best } : null;
 }

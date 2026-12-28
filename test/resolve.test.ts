@@ -44,6 +44,8 @@ describe("resolveVersion", () => {
   it("returns null when nothing matches", () => {
     expect(resolveVersion(p, "9.9.9")).toBeNull();
     expect(resolveVersion(p, "nonsense-tag")).toBeNull();
+    expect(resolveVersion(p, "constructor")).toBeNull();
+    expect(resolveVersion(p, "toString")).toBeNull();
   });
 });
 
