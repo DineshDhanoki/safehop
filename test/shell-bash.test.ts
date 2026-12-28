@@ -88,8 +88,16 @@ describe("parseBash, review fixes", () => {
     expect(bash?.redirects).toContainEqual({ op: "<<<", body: { kind: "literal", value: "npm i evil" } });
   });
 
-  it("keeps substitutions out of the enclosing pipeline", async () => {
-    expect(await pipes("{ echo $(npm i a); } | sh")).toEqual([["echo <$(npm i a)>", "sh"], ["npm i a"]]);
+  it("puts substitutions inside a pipeline stage into that pipeline, since they share its stdin", async () => {
+    expect(await pipes("{ echo $(npm i a); } | sh")).toEqual([["echo <$(npm i a)>", "npm i a", "sh"]]);
+    expect(await pipes("echo npm i evil | echo $(sh)")).toContainEqual(["echo npm i evil", "echo <$(sh)>", "sh"]);
+    expect(await pipes("x=$(npm i evil) true")).toEqual([["true"], ["npm i evil"]]);
+  });
+
+  it("gives inherited redirects to substitutions inside a compound command", async () => {
+    const script = await parseBash("{ x=$(bash); } <<< 'npm i evil'");
+    const bash = script.pipelines.flat().find((s) => s.words[0]?.kind === "literal" && s.words[0].value === "bash");
+    expect(bash?.redirects).toContainEqual({ op: "<<<", body: { kind: "literal", value: "npm i evil" } });
   });
 
   it.each([
@@ -124,4 +132,30 @@ describe("parseBash, review fixes", () => {
     });
     expect((await parseBash("echo ${!x:=y}")).concerns.join()).toMatch(/cannot name/);
   });
+});
+
+describe("parseBash, review fixes round 2", () => {
+  it.each([
+    [`x='a[$'"(npm i evil)]"; (( x ))`, "split quotes"],
+    ["x=a[\\$\\(npm\\ i\\ evil\\)]; (( x ))", "escapes"],
+    ["x=$'a[\\x24(npm i evil)]'; (( x ))", "ANSI-C escapes"],
+    ["x='a[$'; y='(npm i evil)]'; z=$x$y; (( z ))", "text split across variables"],
+    ["x='a[$(npm i evil)]'; echo ${!x}", "indirection"],
+    ["x='$(npm i evil)'; echo ${x@P}", "prompt expansion"],
+    ["declare -n r='a[$(npm i evil)]'; echo $r", "nameref"],
+    ["printf -v 'a[$(npm i evil)]' x", "printf -v"],
+    ["builtin printf -v 'a[$(npm i evil)]' x", "builtin printf -v"],
+    ["read 'a[$(npm i evil)]' <<< x", "read"],
+    ["unset 'a[$(npm i evil)]'", "unset"],
+    ["[ -v 'a[$(npm i evil)]' ]", "test -v"],
+  ])("asks on %j (%s)", async (c) => {
+    expect((await parseBash(c)).concerns.join()).toMatch(/evaluates/);
+  });
+
+  it.each(["read -r line < f; echo \"$line\"", "awk '{print $1}' f", "printf '%s\\n' '$(x)'", "x=a[1]; echo $x"])(
+    "stays quiet on %j",
+    async (c) => {
+      expect((await parseBash(c)).concerns).toEqual([]);
+    },
+  );
 });

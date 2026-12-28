@@ -52,10 +52,12 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     return false;
   };
 
-  // Arithmetic evaluates array subscripts inside variable values and quoted text, and a subscript can hold a
-  // command substitution: `x='a[$(npm i evil)]'; (( x ))` runs it. So arithmetic anywhere plus such text
-  // anywhere asks.
-  let arithmetic = false;
+  // Bash evaluates text as code in some places: arithmetic evaluates array subscripts inside variable values,
+  // and so do variable-name arguments (`printf -v`, `read`, `unset`, `test -v`), indirection (`${!x}`) and
+  // namerefs; `${x@P}` runs command substitutions in a value. A subscript can hold a command substitution:
+  // `x='a[$(npm i evil)]'; (( x ))` runs it. So any such place, plus text anywhere that could decode to a
+  // command substitution, asks.
+  let evaluates = false;
   let codeText = false;
 
   // A pipeline or redirect that a compound command passes on to every command inside it.
@@ -74,29 +76,24 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     switch (n.type) {
       case "Stmt":
         return stmt(n, ctx);
-      case "CmdSubst":
-      case "ProcSubst":
-        ctx = undefined;
-        break;
-      case "Lit":
-      case "SglQuoted":
-        if (/\$\(|`/.test(n.value)) codeText = true;
+      case "Word":
+        scanText(n);
         break;
       case "ArithmCmd":
       case "ArithmExp":
       case "LetClause":
       case "CStyleLoop":
-        arithmetic = true;
+        evaluates = true;
         break;
       case "BinaryTest":
-        if (n.op >= BinTestOperator.TsEql && n.op <= BinTestOperator.TsGtr) arithmetic = true;
+        if (n.op >= BinTestOperator.TsEql && n.op <= BinTestOperator.TsGtr) evaluates = true;
         break;
       case "UnaryTest":
-        if (n.op === UnTestOperator.TsVarSet || n.op === UnTestOperator.TsRefVar) arithmetic = true;
+        if (n.op === UnTestOperator.TsVarSet || n.op === UnTestOperator.TsRefVar) evaluates = true;
         break;
       case "Assign":
       case "ArrayElem":
-        if (n.index) arithmetic = true;
+        if (n.index) evaluates = true;
         break;
       case "WordIter":
         if (!n.name) concerns.add("assigns a variable Safehop cannot name");
@@ -108,7 +105,7 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
           );
         break;
       case "ParamExp":
-        if (n.index || n.slice) arithmetic = true;
+        if (n.index || n.slice || n.excl || n.exp?.op === ParExpOperator.OtherParamOps) evaluates = true;
         if (n.exp && (n.exp.op === ParExpOperator.AssignUnset || n.exp.op === ParExpOperator.AssignUnsetOrNull)) {
           if (n.excl || !n.param) concerns.add("assigns a variable Safehop cannot name");
           else addAssign(n.param.value, n.exp.word ? word(n.exp.word) : literal(""));
@@ -132,9 +129,12 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       stmt(c.x, { pipeline: own, redirects });
       stmt(c.y, { pipeline: own, redirects });
     } else if (c.type === "CallExpr") {
-      own.push({ words: (c.args ?? []).map(word), assigns: assigns(c.assigns), redirects });
-      visit(c.args);
-      visit(c.assigns);
+      const words = (c.args ?? []).map(word);
+      if (takesVariableName(words)) evaluates = true;
+      own.push({ words, assigns: assigns(c.assigns), redirects });
+      // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
+      visit(c.args, ctx);
+      visit(c.assigns, ctx);
     } else if (c.type === "DeclClause") {
       const words: Word[] = [literal(c.variant.value)];
       const named: Assign[] = [];
@@ -145,19 +145,57 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
           const w = word(a.value);
           if (w.kind === "literal" && w.value.startsWith("-")) {
             words.push(w);
-            if (/^-[a-zA-Z]*i/.test(w.value)) arithmetic = true;
+            if (/^(declare|typeset|local|readonly)$/.test(c.variant.value) && /^-[a-zA-Z]*[in]/.test(w.value)) evaluates = true;
           } else concerns.add("assigns a variable Safehop cannot name");
         }
       }
       own.push({ words, assigns: named, redirects });
-      visit(c.args);
+      visit(c.args, ctx);
     } else if (ctx || redirects.length > 0) {
       // A compound command in a pipeline or with redirects: every command inside shares them.
       visit(c, { pipeline: own, redirects });
     } else {
       visit(c);
     }
-    visit(s.redirs);
+    visit(s.redirs, ctx);
+  };
+
+  // Builtins that take a variable name, which bash evaluates like a subscript. `builtin`/`command` are skipped.
+  const takesVariableName = (words: Word[]): boolean => {
+    const lit = words.map((w) => (w.kind === "literal" ? w.value : undefined));
+    let i = 0;
+    while (lit[i] === "builtin" || lit[i] === "command") {
+      i++;
+      while (lit[i]?.startsWith("-")) i++;
+    }
+    const prog = lit[i];
+    const rest = lit.slice(i + 1);
+    if (prog === undefined) return false;
+    if (["read", "mapfile", "readarray", "unset", "wait", "let", "getopts"].includes(prog)) return true;
+    if (prog === "printf") return rest.some((a) => a !== undefined && /^-[a-zA-Z]*v/.test(a));
+    if (prog === "test" || prog === "[") return rest.some((a) => a === "-v" || a === "-R");
+    return false;
+  };
+
+  // Marks text that could decode to a command substitution: `$(` or a backtick after quote removal, a `$` at
+  // the end (the `(` can come from another value), a `$` next to an expansion, or `$'...'` with escapes.
+  const scanText = (w: Node): void => {
+    let s = "";
+    let expansion = false;
+    const lit = (v: string) => v.replace(/\\(\n|[\s\S])/g, (_m: string, c: string) => (c === "\n" ? "" : c));
+    for (const p of w.parts ?? []) {
+      if (p.type === "Lit") s += lit(p.value);
+      else if (p.type === "SglQuoted") {
+        if (p.dollar && p.value.includes("\\")) codeText = true;
+        s += p.value;
+      } else if (p.type === "DblQuoted") {
+        for (const q of p.parts ?? []) {
+          if (q.type === "Lit") s += lit(q.value);
+          else expansion = true;
+        }
+      } else expansion = true;
+    }
+    if (/\$\(|`/.test(s) || s.endsWith("$") || (expansion && s.includes("$"))) codeText = true;
   };
 
   const assigns = (list: Node[] | null): Assign[] =>
@@ -223,7 +261,7 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       if (ch === "\\") {
         const next = v[++i];
         if (next !== undefined && next !== "\n") s += next;
-      } else if ("*?[{".includes(ch)) {
+      } else if ("*?{".includes(ch) || (ch === "[" && v.includes("]", i + 1))) {
         return null;
       } else s += ch;
     }
@@ -231,6 +269,6 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
   };
 
   visit(file);
-  if (arithmetic && codeText) concerns.add("evaluates arithmetic in a command that also holds command-substitution text");
+  if (evaluates && codeText) concerns.add("evaluates text as code (arithmetic, a variable name or indirection) in a command that also holds text that could be a command substitution");
   return { pipelines: pipelines.filter((p) => p.length > 0), concerns: [...concerns] };
 }
