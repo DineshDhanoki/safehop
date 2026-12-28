@@ -46,19 +46,24 @@ const ENV_LONG_VALUE = new Set(["unset", "chdir", "argv0"]);
 
 /** Parses a command the way bash reads it. Never throws; anything not understood becomes a concern. */
 export async function parseBash(cmd: string): Promise<ShellScript> {
+  // Bash keeps a carriage return as an ordinary character; sh-syntax treats it as a blank. Parse with \x01 in
+  // its place (a word character to sh-syntax), then put the carriage returns back.
+  const src = cmd.replace(/\r/g, "\x01");
+  const concerns = new Set<string>();
+  if (cmd.includes("\x01")) concerns.add("contains a control character (\\x01) that Safehop cannot read safely");
+  // Bash drops backslash-newline before it reads operators and expansions: `$\<newline>(` is `$(`,
+  // `(\<newline>(` is `((`, `|\<newline>|` is `||`. sh-syntax splits the token there instead, heredoc bodies
+  // included, so a continuation right after an operator or expansion character asks.
+  if (/[$<>()&|;{}[\]]\\\n/.test(cmd)) concerns.add("joins shell operators or an expansion across a line continuation, which Safehop reads differently from bash");
   let file: Node;
   try {
-    file = await parse(cmd, { variant: LangVariant.LangBash });
+    file = await parse(src, { variant: LangVariant.LangBash });
   } catch (e) {
-    return { pipelines: [], concerns: [`bash could not parse this command: ${clean(String((e as Error)?.message ?? e))}`] };
+    return { pipelines: [], concerns: [...concerns, `bash could not parse this command: ${clean(String((e as Error)?.message ?? e))}`] };
   }
-  const bytes = Buffer.from(cmd, "utf8");
+  const bytes = Buffer.from(src, "utf8");
   const text = (n: Node) => bytes.subarray(n.start, n.end).toString("utf8");
   const pipelines: SimpleCommand[][] = [];
-  const concerns = new Set<string>();
-  // Bash drops backslash-newline before it reads `$(`, `$'`, `${`, `$@` or `<(`; sh-syntax splits the token
-  // there and reads plain text (`"$\<newline>(npm i evil)"`), heredoc bodies included.
-  if (/[$<>]\\\n/.test(cmd)) concerns.add("splits an expansion across a line continuation, which Safehop reads differently from bash");
 
   const allowed = (n: Node): boolean => {
     if (typeof n?.type !== "string" || BASH_NODE_TYPES.allowed.has(n.type)) return true;
@@ -456,5 +461,16 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
 
   visit(file);
   if (evaluates && codeText) concerns.add("evaluates text as code (arithmetic, a variable name or indirection) in a command that also holds text that could be a command substitution");
-  return { pipelines: pipelines.filter((p) => p.length > 0), concerns: [...concerns] };
+  const back = (w: Word): Word => (w.kind === "literal" ? literal(w.value.replace(/\x01/g, "\r")) : dynamic(w.text.replace(/\x01/g, "\r")));
+  const restored = pipelines
+    .filter((p) => p.length > 0)
+    .map((p) =>
+      p.map((c) => ({
+        ...c,
+        words: c.words.map(back),
+        assigns: c.assigns.map((a) => ({ name: a.name.replace(/\x01/g, "\r"), value: back(a.value) })),
+        redirects: c.redirects.map((r) => ({ ...r, ...(r.target ? { target: back(r.target) } : {}), ...(r.body ? { body: back(r.body) } : {}) })),
+      })),
+    );
+  return { pipelines: restored, concerns: [...concerns] };
 }

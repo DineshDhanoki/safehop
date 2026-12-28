@@ -386,3 +386,24 @@ describe("parseBash, line continuation after $, < or >", () => {
     expect((await parseBash(cmd)).concerns).toEqual([]);
   });
 });
+
+describe("parseBash, round 10: continuations that join operators, carriage returns", () => {
+  it.each([["x='a[$(n\\pm i evil)]'; (\\\n( x ))"], ["echo $(\\\n( x ))"], ["[\\\n[ -v x ]]"], ["true |\\\n| npm i evil"], ["{\\\nnpm i evil; }"]])(
+    "asks when a line continuation joins shell operator characters: %j",
+    async (cmd) => {
+      expect((await parseBash(cmd)).concerns.join()).toMatch(/line continuation/);
+    },
+  );
+
+  it("keeps a carriage return inside the word, as bash does", async () => {
+    const s = await parseBash("npm i left-pad\r\necho a\rb");
+    expect(s.pipelines.map((p) => p[0]!.words.map((w) => (w.kind === "literal" ? w.value : w.text)))).toEqual([
+      ["npm", "i", "left-pad\r"],
+      ["echo", "a\rb"],
+    ]);
+  });
+
+  it("asks on a raw control character that Safehop uses internally", async () => {
+    expect((await parseBash("npm i a\x01b")).concerns.join()).not.toBe("");
+  });
+});
