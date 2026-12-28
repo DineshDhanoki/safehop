@@ -1,18 +1,24 @@
+import semver from "semver";
 import type { PackageSpec } from "./types.js";
 
+// Classify as "registry" only on a positive match; everything else is something npm would
+// fetch from git, a URL or the filesystem, which Safehop cannot vouch for.
+const NAME = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i;
+const TAG = /^[a-z0-9][a-z0-9._-]*$/i;
+const TARBALL = /\.(tgz|tar\.gz|tar)$/i;
+
 export function parseSpec(raw: string): PackageSpec {
-  if (raw.startsWith(".") || raw.startsWith("/")) {
-    return { kind: "unverifiable", raw, reason: "local path, not from the npm registry" };
-  }
   const at = raw.lastIndexOf("@");
   const name = at > 0 ? raw.slice(0, at) : raw;
   const range = at > 0 ? raw.slice(at + 1) : "latest";
 
-  if (name.includes(":")) {
-    return { kind: "unverifiable", raw, reason: "git, URL or file source, not from the npm registry" };
+  if (!NAME.test(name) || TARBALL.test(name)) {
+    return { kind: "unverifiable", raw, reason: "not an npm registry package name (git, URL, path or tarball)" };
   }
-  if (range.includes(":") || name.includes("@npm:")) {
-    return { kind: "unverifiable", raw, reason: "alias or non-registry source" };
+  const isRange = semver.validRange(range) !== null;
+  const isTag = TAG.test(range) && !TARBALL.test(range);
+  if (!isRange && !isTag) {
+    return { kind: "unverifiable", raw, reason: "version is not a semver range or dist-tag (alias, git or path)" };
   }
-  return { kind: "registry", name, range: range || "latest" };
+  return { kind: "registry", name, range };
 }
