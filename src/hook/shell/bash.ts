@@ -164,15 +164,13 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
         // Values read from input are unknown text, like a substitution's output.
         if (prog !== "printf" && prog !== "unset" && prog !== "wait") codeText = true;
         // A dynamic word could be the name (or, for printf, the -v flag itself).
-        const unnamed =
-          prog === "printf"
-            ? rest[0] === undefined || rest.some((a, k) => a !== undefined && /^-[a-zA-Z]*v$/.test(a) && rest[k + 1] === undefined)
-            : prog !== "unset" && prog !== "wait" && rest.some((a) => a === undefined);
+        const unnamed = prog === "printf" ? printfOptions(rest).unknown : prog !== "unset" && prog !== "wait" && rest.some((a) => a === undefined);
         if (unnamed) concerns.add("assigns a variable Safehop cannot name");
         if ((prog === "mapfile" || prog === "readarray") && rest.some((a) => a !== undefined && /^-[A-Za-z0-9]*C/.test(a))) {
           concerns.add(`runs a ${prog} callback as code, which Safehop does not check`);
         }
       }
+      if (p?.prog && /(^|\/)env$/.test(p.prog)) envAssigns(args, words, p.at);
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
       visit(c.args, ctx);
@@ -205,7 +203,7 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
 
   // The program a command runs, after `builtin`/`command` and their flags: null when it is dynamic, undefined
   // when the command runs none. `rest` holds its arguments, undefined where dynamic.
-  const program = (words: Word[]): { prog: string | null; rest: (string | undefined)[] } | undefined => {
+  const program = (words: Word[]): { prog: string | null; rest: (string | undefined)[]; at: number } | undefined => {
     const lit = words.map((w) => (w.kind === "literal" ? w.value : undefined));
     let i = 0;
     while (lit[i] === "builtin" || lit[i] === "command") {
@@ -213,7 +211,46 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       while (lit[i]?.startsWith("-")) i++;
     }
     if (i >= words.length) return undefined;
-    return { prog: lit[i] ?? null, rest: lit.slice(i + 1) };
+    return { prog: lit[i] ?? null, rest: lit.slice(i + 1), at: i };
+  };
+
+  // printf's options as bash reads them: `-v NAME` and `-vNAME`, until `--` or the first other word. A dynamic
+  // word in that region could itself be `-vNAME`, so the names are unknown.
+  const printfOptions = (rest: (string | undefined)[]): { names: string[]; unknown: boolean } => {
+    const names: string[] = [];
+    for (let k = 0; k < rest.length; k++) {
+      const a = rest[k];
+      if (a === undefined) return { names, unknown: true };
+      if (/^-[a-zA-Z]*v$/.test(a)) {
+        const n = rest[++k];
+        if (n === undefined) return { names, unknown: true };
+        names.push(n);
+      } else if (/^-[a-zA-Z]*v./.test(a)) names.push(a.slice(a.indexOf("v") + 1));
+      else break;
+    }
+    return { names, unknown: false };
+  };
+
+  // env's `NAME=value` operands, before the program it runs. A dynamic operand with no literal `NAME=` could
+  // be an assignment to any name; `-S` splits a string into more operands.
+  const envAssigns = (args: Node[], words: Word[], at: number): void => {
+    for (let k = at + 1; k < words.length; k++) {
+      const w = words[k] as Word;
+      if (w.kind === "dynamic") {
+        const pre = literalPrefix(args[k]);
+        if (pre.indexOf("=") > 0) continue;
+        concerns.add("assigns a variable Safehop cannot name");
+        return;
+      }
+      const a = w.value;
+      if (a === "--") continue;
+      if (/^-[a-zA-Z0-9]*S|^--split-string/.test(a)) {
+        concerns.add("runs env -S, which splits a string into a command Safehop does not read");
+        return;
+      }
+      if (/^-[a-zA-Z0-9]*[uC]$/.test(a)) k++;
+      else if (!a.startsWith("-") && !a.includes("=")) return;
+    }
   };
 
   // Builtins that take a variable name, which bash evaluates like a subscript. A dynamic word could be the
@@ -227,7 +264,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     const risky = rest.some((a) => a === undefined || a.includes("["));
     if (prog === "let") return true;
     if (NAME_TAKERS.has(prog)) return risky;
-    if (prog === "printf") return rest[0] === undefined || (rest.some((a) => a !== undefined && /^-[a-zA-Z]*v/.test(a)) && risky);
+    if (prog === "printf") {
+      const o = printfOptions(rest);
+      return o.unknown || o.names.some((n) => n.includes("["));
+    }
     if (prog === "test" || prog === "[") return rest.some((a) => a === undefined || a === "-v" || a === "-R");
     return false;
   };

@@ -273,3 +273,31 @@ describe("parseBash, review fixes round 5", () => {
     expect((await parseBash(cmd)).concerns).toEqual([]);
   });
 });
+
+describe("parseBash, review fixes round 6", () => {
+  const c = async (cmd: string) => (await parseBash(cmd)).concerns.join();
+
+  it.each([
+    [`printf -va "$o" '%s' x`],
+    [`printf -v a -v"$v" '%s' x`],
+    [`printf -v a "$o" '%s' x`],
+    [`printf -va -- "$f" x`],
+  ])("walks printf's options as bash does: %j", async (cmd) => {
+    const out = await c(cmd);
+    if (cmd.includes("--")) expect(out).not.toMatch(/cannot name/);
+    else expect(out).toMatch(/cannot name/);
+  });
+
+  it.each([
+    [`env "$n=/tmp/x" bash -c true`],
+    [`env $'BASH_ENV\\x3d/tmp/x' bash -c true`],
+    [`/usr/bin/env "$n=/tmp/x" bash -c true`],
+    [`command env -i "$n" bash -c true`],
+  ])("asks when env could assign a variable Safehop cannot name: %j", async (cmd) => {
+    expect(await c(cmd)).toMatch(/cannot name/);
+  });
+
+  it.each([[`printf -v out '%s' "$x"`], [`env FOO=1 node "$f"`], [`printf -- "$f" x`]])("stays quiet on %j", async (cmd) => {
+    expect((await parseBash(cmd)).concerns).toEqual([]);
+  });
+});
