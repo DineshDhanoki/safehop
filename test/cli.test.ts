@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { main } from "../src/cli.js";
+
+const env = { SAFEHOP_FIXTURES: "fixtures", SAFEHOP_NOW: "2026-12-28T12:00:00Z", NO_COLOR: "1" };
+
+async function run(args: string[], extraEnv: Record<string, string> = {}) {
+  let out = "";
+  let err = "";
+  const code = await main(args, { ...env, ...extraEnv }, { out: (s) => (out += s), err: (s) => (err += s) });
+  return { code, out, err };
+}
+
+describe("safehop check", () => {
+  it("exits 0 for a clean package", async () => {
+    const r = await run(["check", "safehop-demo-clean"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("OK");
+  });
+
+  it("exits 1 and explains a block", async () => {
+    const r = await run(["check", "safehop-demo-axioslike"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("BLOCK");
+    expect(r.out).toContain("provenance");
+  });
+
+  it("prints JSON for several packages", async () => {
+    const r = await run(["check", "safehop-demo-clean", "safehop-demo-axioslike", "--json"]);
+    expect(r.code).toBe(1);
+    const parsed = JSON.parse(r.out) as { results: { verdict: string }[] };
+    expect(parsed.results.map((x) => x.verdict)).toEqual(["ok", "block"]);
+  });
+
+  it("exits 2 without a package", async () => {
+    const r = await run(["check"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/usage/i);
+  });
+
+  it("treats warnings as failures only with --strict", async () => {
+    expect((await run(["check", "safehop-demo-warn"])).code).toBe(0);
+    expect((await run(["check", "safehop-demo-warn", "--strict"])).code).toBe(1);
+  });
+
+  it("exits 2 when the result is unknown", async () => {
+    const r = await run(["check", "left-pad@99.0.0"]);
+    expect(r.code).toBe(2);
+  });
+
+  it("exits 2 on an unknown command", async () => {
+    expect((await run(["frobnicate"])).code).toBe(2);
+  });
+});
