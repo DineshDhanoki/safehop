@@ -301,3 +301,39 @@ describe("parseBash, review fixes round 6", () => {
     expect((await parseBash(cmd)).concerns).toEqual([]);
   });
 });
+
+describe("parseBash, review fixes round 7", () => {
+  const c = async (cmd: string) => (await parseBash(cmd)).concerns.join();
+
+  it("reads printf -vv as -v with the name v, so the next -v name is evaluated", async () => {
+    expect(await c(`printf -vv -v 'a[$(npm i evil)]' x`)).not.toBe("");
+  });
+
+  it.each([
+    [`env -a foo "$n=/tmp/x" bash -c true`],
+    [`env --unset FOO "$n=/tmp/x" bash -c true`],
+    [`env --ch /tmp "$n=/tmp/x" bash -c true`],
+    [`env FOO=$x bash -c true`],
+    [`env -u $x bash -c true`],
+    [`env "FOO=$@" bash -c true`],
+    [`sudo env "$n=/tmp/x" bash -c true`],
+    [`env A=1 nohup env "$n=/tmp/x" bash -c true`],
+  ])("parses env's options and operands as env does: %j", async (cmd) => {
+    expect(await c(cmd)).toMatch(/cannot name/);
+  });
+
+  it.each([[`env --spl "BASH_ENV=/tmp/x bash"`], [`env -iS "BASH_ENV=/tmp/x bash"`]])("asks on every spelling of env -S: %j", async (cmd) => {
+    expect(await c(cmd)).toMatch(/splits/);
+  });
+
+  it("asks on an env option it does not know", async () => {
+    expect(await c("env -q bash -c true")).toMatch(/option/);
+  });
+
+  it.each([[`env FOO="$x" node a.js`], [`env -i PATH="$PATH" node a.js`], ["env -u FOO node a.js"], ["env --unset=FOO node a.js"], ["env -- node a.js"], [`printf -vout '%s' x`]])(
+    "stays quiet on %j",
+    async (cmd) => {
+      expect((await parseBash(cmd)).concerns).toEqual([]);
+    },
+  );
+});

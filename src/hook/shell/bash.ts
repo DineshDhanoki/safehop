@@ -40,6 +40,9 @@ const CODE_VARS = /^(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH
 const CODE_VAR_OPTION = /^-[A-Za-z]*?(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH_FUNC_[\s\S]*)$/;
 const DECLARATIONS = new Set(["declare", "typeset", "local", "readonly", "export"]);
 const NAME_TAKERS = new Set(["read", "mapfile", "readarray", "unset", "wait", "getopts"]);
+// GNU env long options (any unambiguous prefix works); unset, chdir and argv0 take a value.
+const ENV_LONG = ["ignore-environment", "null", "unset", "chdir", "split-string", "block-signal", "default-signal", "ignore-signal", "list-signal-handling", "debug", "argv0", "help", "version"];
+const ENV_LONG_VALUE = new Set(["unset", "chdir", "argv0"]);
 
 /** Parses a command the way bash reads it. Never throws; anything not understood becomes a concern. */
 export async function parseBash(cmd: string): Promise<ShellScript> {
@@ -170,7 +173,10 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
           concerns.add(`runs a ${prog} callback as code, which Safehop does not check`);
         }
       }
-      if (p?.prog && /(^|\/)env$/.test(p.prog)) envAssigns(args, words, p.at);
+      // From every literal `env`, so wrappers in front (`sudo env`, `nohup env`) and nested envs are covered.
+      words.forEach((w, i) => {
+        if (w.kind === "literal" && /(^|\/)env$/.test(w.value)) envAssigns(args, words, i);
+      });
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
       visit(c.args, ctx);
@@ -221,37 +227,77 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
     for (let k = 0; k < rest.length; k++) {
       const a = rest[k];
       if (a === undefined) return { names, unknown: true };
-      if (/^-[a-zA-Z]*v$/.test(a)) {
+      if (a === "--") break;
+      if (a === "-v") {
         const n = rest[++k];
         if (n === undefined) return { names, unknown: true };
         names.push(n);
-      } else if (/^-[a-zA-Z]*v./.test(a)) names.push(a.slice(a.indexOf("v") + 1));
+      } else if (/^-v./.test(a)) names.push(a.slice(2));
+      else if (a.startsWith("-") && a !== "-") return { names, unknown: true };
       else break;
     }
     return { names, unknown: false };
   };
 
-  // env's `NAME=value` operands, before the program it runs. A dynamic operand with no literal `NAME=` could
-  // be an assignment to any name; `-S` splits a string into more operands.
+  // env's options and `NAME=value` operands, before the program it runs, read as getopt does. A dynamic
+  // operand with no literal `NAME=`, or one bash could split into several words, could assign any name.
   const envAssigns = (args: Node[], words: Word[], at: number): void => {
+    const cannot = () => concerns.add("assigns a variable Safehop cannot name");
+    const optArg = (k: number): boolean => {
+      const w = words[k];
+      if (w === undefined) return false;
+      if (w.kind === "dynamic" && !oneWord(args[k])) {
+        cannot();
+        return false;
+      }
+      return true;
+    };
+    let opts = true;
     for (let k = at + 1; k < words.length; k++) {
       const w = words[k] as Word;
       if (w.kind === "dynamic") {
-        const pre = literalPrefix(args[k]);
-        if (pre.indexOf("=") > 0) continue;
-        concerns.add("assigns a variable Safehop cannot name");
-        return;
+        if (literalPrefix(args[k]).indexOf("=") > 0 && oneWord(args[k])) continue;
+        return void cannot();
       }
       const a = w.value;
-      if (a === "--") continue;
-      if (/^-[a-zA-Z0-9]*S|^--split-string/.test(a)) {
-        concerns.add("runs env -S, which splits a string into a command Safehop does not read");
-        return;
+      if (opts && a === "--") {
+        opts = false;
+        continue;
       }
-      if (/^-[a-zA-Z0-9]*[uC]$/.test(a)) k++;
-      else if (!a.startsWith("-") && !a.includes("=")) return;
+      if (opts && a.startsWith("--")) {
+        const eq = a.indexOf("=");
+        const name = a.slice(2, eq < 0 ? undefined : eq);
+        const hits = ENV_LONG.filter((o) => o.startsWith(name));
+        const opt = ENV_LONG.includes(name) ? name : hits.length === 1 ? hits[0] : undefined;
+        if (opt === undefined) return void concerns.add(`runs env with an option Safehop does not know (${clean(a)})`);
+        if (opt === "split-string") return void concerns.add("runs env -S, which splits a string into a command Safehop does not read");
+        if (ENV_LONG_VALUE.has(opt) && eq < 0 && !optArg(++k)) return;
+        continue;
+      }
+      if (opts && a.startsWith("-") && a !== "-") {
+        for (let j = 1; j < a.length; j++) {
+          const ch = a[j] as string;
+          if ("0iv".includes(ch)) continue;
+          if (ch === "S") return void concerns.add("runs env -S, which splits a string into a command Safehop does not read");
+          if ("uCaP".includes(ch)) {
+            if (j === a.length - 1 && !optArg(++k)) return;
+            break;
+          }
+          return void concerns.add(`runs env with an option Safehop does not know (${clean(a)})`);
+        }
+        continue;
+      }
+      if (a !== "-" && !a.includes("=")) return;
     }
   };
+
+  // True when bash keeps the word as one word: every expansion inside double quotes, none that yields
+  // several words ("$@", "${a[@]}", "${!p@}"), and no unquoted glob or brace characters.
+  const oneWord = (w: Node): boolean =>
+    (w.parts ?? []).every(
+      (p: Node) =>
+        p.type === "SglQuoted" || (p.type === "Lit" && !/[*?[{]/.test(p.value)) || (p.type === "DblQuoted" && !/\$@|\$\{[^}]*@/.test(text(p))),
+    );
 
   // Builtins that take a variable name, which bash evaluates like a subscript. A dynamic word could be the
   // program or the flag that makes an argument a name, so it counts. A literal plain name (`read -r line`)
