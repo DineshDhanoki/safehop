@@ -3,7 +3,9 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { checkPackage, UsageError, type CheckDeps } from "./fixsafety/check.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { runClaudeHook } from "./hook/claude.js";
+import { createServer } from "./mcp/server.js";
 import { realFetchJson, replayFetchJson } from "./intel/http.js";
 import { toJson, toTerminal, worstVerdict } from "./report/format.js";
 
@@ -40,6 +42,15 @@ export async function main(argv: string[], env: Env, io: Io = stdio): Promise<nu
   try {
     const [command, ...rest] = argv;
     if (command === "check") return await check(rest, env, io);
+    if (command === "mcp" && rest.length === 0) {
+      const server = createServer(depsFromEnv(env));
+      const closed = new Promise<void>((resolve) => {
+        server.server.onclose = resolve;
+      });
+      await server.connect(new StdioServerTransport());
+      await closed;
+      return 0;
+    }
     if (command === "hook" && rest[0] === "claude" && rest.length === 1) {
       const deps = depsFromEnv(env);
       const { stdout, exitCode } = await runClaudeHook(await (io.readStdin ?? readProcessStdin)(), deps);

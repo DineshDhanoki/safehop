@@ -1,7 +1,5 @@
-import { checkPackage, UsageError, type CheckDeps } from "../fixsafety/check.js";
-import { clean } from "../fixsafety/signals.js";
+import { checkSpec, type CheckDeps } from "../fixsafety/check.js";
 import { label } from "../report/format.js";
-import type { CheckResult } from "../types.js";
 import { parseInstallCommand } from "./parse.js";
 
 export { parseInstallCommand } from "./parse.js";
@@ -15,15 +13,6 @@ function output(decision: Decision, reason: string): string {
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason },
   }) + "\n";
-}
-
-async function checkOne(spec: string, deps: CheckDeps): Promise<CheckResult> {
-  try {
-    return await checkPackage(spec, deps);
-  } catch (e) {
-    if (!(e instanceof UsageError)) throw e;
-    return { input: clean(spec), verdict: "unknown", signals: [{ id: "network", level: "warn", message: e.message }] };
-  }
 }
 
 /**
@@ -43,7 +32,7 @@ export async function runClaudeHook(stdin: string, deps: CheckDeps): Promise<{ s
   const { specs, concerns } = parseInstallCommand(command);
   if (specs.length === 0 && concerns.length === 0) return { stdout: "", exitCode: 0 };
 
-  const results = await Promise.all(specs.map((s) => checkOne(s, deps)));
+  const results = await Promise.all(specs.map((s) => checkSpec(s, deps)));
   const flagged = results.filter((r) => r.verdict !== "ok");
   if (flagged.length === 0 && concerns.length === 0) return { stdout: "", exitCode: 0 };
 

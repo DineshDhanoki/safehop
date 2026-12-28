@@ -101,6 +101,16 @@ async function checkResolved(
   return verdictOf({ input, name, version, previous: first.prev ?? undefined, signals });
 }
 
+/** checkPackage for callers that must always answer: a spec no version matches becomes unknown. */
+export async function checkSpec(spec: string, deps: CheckDeps): Promise<CheckResult> {
+  try {
+    return await checkPackage(spec, deps);
+  } catch (e) {
+    if (!(e instanceof UsageError)) throw e;
+    return { input: clean(spec), verdict: "unknown", signals: [{ id: "network", level: "warn", message: e.message }] };
+  }
+}
+
 function verdictOf(r: Omit<CheckResult, "verdict">): CheckResult {
   const has = (id: SignalId) => r.signals.some((s) => s.id === id);
   const takeover = has("young-version") && TAKEOVER.some(has);
