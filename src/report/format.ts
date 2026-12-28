@@ -8,7 +8,7 @@ export function worstVerdict(results: CheckResult[]): Verdict {
   return results.reduce<Verdict>((w, r) => (RANK[r.verdict] > RANK[w] ? r.verdict : w), "ok");
 }
 
-const label = (r: CheckResult) => (r.name && r.version ? `${r.name}@${r.version}` : r.input);
+export const label = (r: CheckResult) => (r.name && r.version ? `${r.name}@${r.version}` : r.input);
 
 export function toTerminal(results: CheckResult[], color = false): string {
   return results

@@ -3,12 +3,14 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { checkPackage, UsageError, type CheckDeps } from "./fixsafety/check.js";
+import { runClaudeHook } from "./hook/claude.js";
 import { realFetchJson, replayFetchJson } from "./intel/http.js";
 import { toJson, toTerminal, worstVerdict } from "./report/format.js";
 
 export interface Io {
   out: (s: string) => void;
   err: (s: string) => void;
+  readStdin?: () => Promise<string>;
 }
 
 type Env = Record<string, string | undefined>;
@@ -26,12 +28,24 @@ export function depsFromEnv(env: Env): CheckDeps {
   return { fetchJson: env.SAFEHOP_FIXTURES ? replayFetchJson(env.SAFEHOP_FIXTURES) : realFetchJson, now };
 }
 
-const stdio: Io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) };
+async function readProcessStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+const stdio: Io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s), readStdin: readProcessStdin };
 
 export async function main(argv: string[], env: Env, io: Io = stdio): Promise<number> {
   try {
     const [command, ...rest] = argv;
     if (command === "check") return await check(rest, env, io);
+    if (command === "hook" && rest[0] === "claude" && rest.length === 1) {
+      const deps = depsFromEnv(env);
+      const { stdout, exitCode } = await runClaudeHook(await (io.readStdin ?? readProcessStdin)(), deps);
+      io.out(stdout);
+      return exitCode;
+    }
     io.err(USAGE);
     return 2;
   } catch (e) {

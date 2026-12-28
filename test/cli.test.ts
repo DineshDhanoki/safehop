@@ -51,3 +51,21 @@ describe("safehop check", () => {
     expect((await run(["frobnicate"])).code).toBe(2);
   });
 });
+
+describe("safehop hook claude", () => {
+  const hook = async (stdin: string) => {
+    let out = "";
+    const code = await main(["hook", "claude"], env, { out: (s) => (out += s), err: () => {}, readStdin: async () => stdin });
+    return { code, out };
+  };
+
+  it("denies a poisoned install read from stdin", async () => {
+    const r = await hook(JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm i safehop-demo-axioslike" } }));
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("exits 2 for an unknown hook target", async () => {
+    expect((await run(["hook", "cursor"])).code).toBe(2);
+  });
+});
