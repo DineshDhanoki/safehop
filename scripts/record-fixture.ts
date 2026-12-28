@@ -25,6 +25,7 @@ for (const v of keep) {
     ...(src.scripts && { scripts: src.scripts }),
     ...(src.dependencies && { dependencies: src.dependencies }),
     ...(src._npmUser && { _npmUser: { name: src._npmUser.name } }),
+    ...(src.deprecated && { deprecated: src.deprecated }),
     dist: {
       ...(src.dist?.unpackedSize !== undefined && { unpackedSize: src.dist.unpackedSize }),
       ...(src.dist?.attestations !== undefined && { attestations: src.dist.attestations }),

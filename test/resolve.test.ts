@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { previousVersion, resolveVersion } from "../src/fixsafety/resolve.js";
+import { immediatePrevious, previousVersion, resolveVersion } from "../src/fixsafety/resolve.js";
 import type { Packument } from "../src/types.js";
 
 const v = (version: string) => ({ name: "demo", version });
@@ -33,6 +33,16 @@ describe("resolveVersion", () => {
     expect(resolveVersion(q, "^1.3.0")).toEqual({ version: "1.3.0" });
   });
 
+  it("skips a deprecated latest and deprecated range matches, like npm", () => {
+    const q: Packument = {
+      ...p,
+      "dist-tags": { latest: "1.2.0" },
+      versions: { ...p.versions, "1.2.0": { ...v("1.2.0"), deprecated: "broken" }, "1.3.0": v("1.3.0"), "1.4.0": { ...v("1.4.0"), deprecated: "x" } },
+    };
+    expect(resolveVersion(q, "^1.0.0")).toEqual({ version: "1.3.0" });
+    expect(resolveVersion(q, "^1.4.0")).toEqual({ version: "1.4.0" });
+  });
+
   it("resolves an exact version", () => {
     expect(resolveVersion(p, "1.1.0")).toEqual({ version: "1.1.0" });
   });
@@ -46,6 +56,19 @@ describe("resolveVersion", () => {
     expect(resolveVersion(p, "nonsense-tag")).toBeNull();
     expect(resolveVersion(p, "constructor")).toBeNull();
     expect(resolveVersion(p, "toString")).toBeNull();
+  });
+});
+
+describe("immediatePrevious", () => {
+  it("returns the highest lower version regardless of age", () => {
+    expect(immediatePrevious(p, "1.2.0")).toBe("1.1.0");
+  });
+  it("falls back to prereleases when no stable lower version exists", () => {
+    const q: Packument = { name: "demo", "dist-tags": {}, versions: { "1.0.0-beta.1": v("1.0.0-beta.1"), "1.0.0": v("1.0.0") }, time: {} };
+    expect(immediatePrevious(q, "1.0.0")).toBe("1.0.0-beta.1");
+  });
+  it("returns null for the very first version", () => {
+    expect(immediatePrevious(p, "1.0.0")).toBeNull();
   });
 });
 

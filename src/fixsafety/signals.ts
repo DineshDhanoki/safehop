@@ -1,6 +1,7 @@
 import semver from "semver";
 import type { Packument, Signal } from "../types.js";
 import type { OsvVuln } from "../intel/osv.js";
+import { isRegistryRange } from "../spec.js";
 
 export const AGE_WARN_HOURS = 72;
 export const NEW_PACKAGE_DAYS = 30;
@@ -20,18 +21,32 @@ export interface SignalContext {
 const hoursSince = (iso: string | undefined, now: Date) =>
   iso === undefined || Number.isNaN(Date.parse(iso)) ? null : (now.getTime() - Date.parse(iso)) / 3_600_000;
 
+const MAX_VALUE_CHARS = 100;
+// C0/C1 controls (incl. ESC for ANSI), zero-width and bidi/format characters.
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/** Registry text (names, specifiers, publishers) is attacker-controlled and reaches terminals and AI agents. */
+export function clean(value: string): string {
+  const s = value.replace(UNSAFE, "");
+  return s.length > MAX_VALUE_CHARS ? `${s.slice(0, MAX_VALUE_CHARS)}…` : s;
+}
+
+const MAX_LIST = 10;
+const list = (xs: string[]) =>
+  xs.slice(0, MAX_LIST).map(clean).join(", ") + (xs.length > MAX_LIST ? ` and ${xs.length - MAX_LIST} more` : "");
+
 const warn = (id: Signal["id"], message: string): Signal => ({ id, level: "warn", message });
 
 export function youngVersion({ p, version, now }: SignalContext): Signal | null {
   const h = hoursSince(p.time[version], now);
   if (h === null || h >= AGE_WARN_HOURS) return null;
-  return warn("young-version", `${version} was published ${Math.max(0, Math.round(h))}h ago (under ${AGE_WARN_HOURS}h)`);
+  return warn("young-version", `${clean(version)} was published ${Math.max(0, Math.round(h))}h ago (under ${AGE_WARN_HOURS}h)`);
 }
 
 export function newPackage({ p, now }: SignalContext): Signal | null {
   const h = hoursSince(p.time.created, now);
   if (h === null || h >= NEW_PACKAGE_DAYS * 24) return null;
-  return warn("new-package", `${p.name} was first published ${Math.round(h / 24)} days ago (under ${NEW_PACKAGE_DAYS} days)`);
+  return warn("new-package", `${clean(p.name)} was first published ${Math.round(h / 24)} days ago (under ${NEW_PACKAGE_DAYS} days)`);
 }
 
 export function newInstallScript({ p, version, prev }: SignalContext): Signal | null {
@@ -39,8 +54,8 @@ export function newInstallScript({ p, version, prev }: SignalContext): Signal | 
   const before = prev ? (p.versions[prev]?.scripts ?? {}) : {};
   const added = INSTALL_SCRIPTS.filter((s) => Object.hasOwn(now, s) && !Object.hasOwn(before, s));
   if (added.length === 0) return null;
-  const where = prev ? `(absent in ${prev})` : "(first version)";
-  return warn("new-install-script", `${added.join(", ")} added in ${version} ${where}: runs code on install`);
+  const where = prev ? `(absent in ${clean(prev)})` : "(first version)";
+  return warn("new-install-script", `${added.join(", ")} added in ${clean(version)} ${where}: runs code on install`);
 }
 
 export function provenanceDropped({ p, version, prev }: SignalContext): Signal | null {
@@ -48,7 +63,7 @@ export function provenanceDropped({ p, version, prev }: SignalContext): Signal |
   const had = p.versions[prev]?.dist?.attestations !== undefined;
   const has = p.versions[version]?.dist?.attestations !== undefined;
   if (!had || has) return null;
-  return warn("provenance-dropped", `${prev} had a provenance attestation, ${version} does not: possibly published outside the usual CI`);
+  return warn("provenance-dropped", `${clean(prev)} had a provenance attestation, ${clean(version)} does not: possibly published outside the usual CI`);
 }
 
 /** Compares against publishers at or below the established baseline, never the versions right before the target. */
@@ -62,11 +77,8 @@ export function publisherChange({ p, version, prev }: SignalContext): Signal | n
     .map((v) => p.versions[v]?._npmUser?.name)
     .filter((n): n is string => Boolean(n));
   if (recent.length === 0 || recent.includes(publisher)) return null;
-  return warn("publisher-change", `${version} was published by "${publisher}", who published none of the previous ${recent.length} versions (${[...new Set(recent)].join(", ")})`);
+  return warn("publisher-change", `${clean(version)} was published by "${clean(publisher)}", who published none of the previous ${recent.length} versions (${list([...new Set(recent)])})`);
 }
-
-/** A plain semver range or dist-tag resolves from the registry under the same name; anything else (alias, git, URL, file) does not. */
-const isRegistrySpecifier = (spec: string) => semver.validRange(spec) !== null || /^[a-z0-9][a-z0-9._-]*$/i.test(spec);
 
 export function newDependency({ p, version, prev }: SignalContext): Signal | null {
   if (!prev) return null;
@@ -74,14 +86,14 @@ export function newDependency({ p, version, prev }: SignalContext): Signal | nul
   const now = p.versions[version]?.dependencies ?? {};
   const added = Object.keys(now).filter((d) => !Object.hasOwn(before, d));
   const moved = Object.keys(now).filter(
-    (d) => Object.hasOwn(before, d) && now[d] !== before[d] && !isRegistrySpecifier(now[d] ?? ""),
+    (d) => Object.hasOwn(before, d) && now[d] !== before[d] && !isRegistryRange(now[d] ?? ""),
   );
   if (added.length === 0 && moved.length === 0) return null;
   const parts = [
-    ...(added.length ? [`adds ${added.length === 1 ? "a dependency" : "dependencies"} not in ${prev}: ${added.join(", ")}`] : []),
-    ...(moved.length ? [`changes the source of ${moved.map((d) => `${d} to "${now[d]}"`).join(", ")}`] : []),
+    ...(added.length ? [`adds ${added.length === 1 ? "a dependency" : "dependencies"} not in ${clean(prev)}: ${list(added)}`] : []),
+    ...(moved.length ? [`changes the source of ${list(moved.map((d) => `${clean(d)} to "${clean(now[d] ?? "")}"`))}`] : []),
   ];
-  return warn("new-dependency", `${version} ${parts.join("; ")}`);
+  return warn("new-dependency", `${clean(version)} ${parts.join("; ")}`);
 }
 
 export function sizeJump({ p, version, prev }: SignalContext): Signal | null {
@@ -90,14 +102,14 @@ export function sizeJump({ p, version, prev }: SignalContext): Signal | null {
   const after = p.versions[version]?.dist?.unpackedSize;
   if (before === undefined || after === undefined) return null;
   if (after <= before * SIZE_RATIO || after - before <= SIZE_MIN_DELTA_BYTES) return null;
-  return warn("size-jump", `${version} is ${Math.round(after / 1000)} KB, up from ${Math.round(before / 1000)} KB in ${prev}`);
+  return warn("size-jump", `${clean(version)} is ${Math.round(after / 1000)} KB, up from ${Math.round(before / 1000)} KB in ${clean(prev)}`);
 }
 
 export function advisories(vulns: OsvVuln[]): Signal | null {
   const malware = vulns.filter((v) => v.id.startsWith("MAL-"));
   if (malware.length > 0) {
-    return { id: "malware", level: "block", message: `known malware: ${malware.map((v) => v.id).join(", ")}` };
+    return { id: "malware", level: "block", message: `known malware: ${list(malware.map((v) => v.id))}` };
   }
   if (vulns.length === 0) return null;
-  return warn("advisory", `known vulnerabilities: ${vulns.map((v) => v.id).join(", ")}`);
+  return warn("advisory", `known vulnerabilities: ${list(vulns.map((v) => v.id))}`);
 }

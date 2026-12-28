@@ -8,6 +8,7 @@ export interface PackumentVersion {
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   _npmUser?: { name: string };
+  deprecated?: string;
   dist?: { unpackedSize?: number; attestations?: unknown };
 }
 

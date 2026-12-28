@@ -10,10 +10,20 @@ export function resolveVersion(p: Packument, range: string): { version: string }
   if (own(p.versions, range)) return { version: range };
   if (semver.valid(range) && own(p.time, range)) return { unpublished: range };
   if (semver.validRange(range) === null) return null;
+  const live = (v: string) => !p.versions[v]?.deprecated;
   const latest = p["dist-tags"].latest;
-  if (latest && own(p.versions, latest) && semver.satisfies(latest, range)) return { version: latest };
-  const best = semver.maxSatisfying(Object.keys(p.versions), range);
+  if (latest && own(p.versions, latest) && live(latest) && semver.satisfies(latest, range)) return { version: latest };
+  const all = Object.keys(p.versions);
+  const best = semver.maxSatisfying(all.filter(live), range) ?? semver.maxSatisfying(all, range);
   return best ? { version: best } : null;
+}
+
+/** The highest lower version, whatever its age; prereleases only when no stable lower version exists. */
+export function immediatePrevious(p: Packument, version: string): string | null {
+  const lower = Object.keys(p.versions)
+    .filter((v) => semver.valid(v) && semver.lt(v, version))
+    .sort(semver.rcompare);
+  return lower.find((v) => semver.prerelease(v) === null) ?? lower[0] ?? null;
 }
 
 /**

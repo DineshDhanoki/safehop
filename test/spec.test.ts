@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseSpec } from "../src/spec.js";
+import { isRegistryRange, parseSpec } from "../src/spec.js";
+
+describe("isRegistryRange", () => {
+  it.each(["^1.2.0", "1.2.3", "latest", "next", "*", ">=1 <2"])("accepts %s", (r) => expect(isRegistryRange(r)).toBe(true));
+  it.each(["npm:x@1", "github:a/b", "payload.tgz", "payload.tar", "a#b", "../x"])("rejects %s", (r) =>
+    expect(isRegistryRange(r)).toBe(false),
+  );
+});
 
 describe("parseSpec", () => {
   it("defaults a bare name to latest", () => {

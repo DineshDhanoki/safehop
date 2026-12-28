@@ -9,6 +9,12 @@ const TAG = /^[a-z0-9][a-z0-9._-]*$/i;
 // "x.tar-gz" as a local tarball, so we must not send it to the registry as a name.
 const TARBALL = /[.](?:tgz|tar.gz|tar)$/i;
 
+/** True when npm would resolve this version string from the registry: a semver range or a plain dist-tag. */
+export function isRegistryRange(range: string): boolean {
+  if (TARBALL.test(range)) return false;
+  return semver.validRange(range) !== null || TAG.test(range);
+}
+
 export function parseSpec(raw: string): PackageSpec {
   const at = raw.lastIndexOf("@");
   const name = at > 0 ? raw.slice(0, at) : raw;
@@ -17,9 +23,7 @@ export function parseSpec(raw: string): PackageSpec {
   if (!NAME.test(name) || TARBALL.test(name)) {
     return { kind: "unverifiable", raw, reason: "not an npm registry package name (git, URL, path or tarball)" };
   }
-  const isRange = semver.validRange(range) !== null;
-  const isTag = TAG.test(range) && !TARBALL.test(range);
-  if (!isRange && !isTag) {
+  if (!isRegistryRange(range)) {
     return { kind: "unverifiable", raw, reason: "version is not a semver range or dist-tag (alias, git or path)" };
   }
   return { kind: "registry", name, range };
