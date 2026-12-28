@@ -217,3 +217,30 @@ describe("parseBash, review fixes round 3", () => {
     expect((await parseBash(c)).concerns).toEqual([]);
   });
 });
+
+describe("parseBash, review fixes round 4", () => {
+  const words = async (c: string) => (await parseBash(c)).pipelines[0]?.[0]?.words.map((w) => w.kind);
+
+  it("checks bracket globs in every argument position", async () => {
+    expect(await words("env np[m] i evil")).toEqual(["literal", "dynamic", "literal", "literal"]);
+    expect(await words("npm i evi[l]")).toEqual(["literal", "literal", "dynamic"]);
+  });
+
+  it.each([["printf -vPS4 '%s' x; set -x"], ["read -aPS4 <<< x"], ["env 'BASH_FUNC_ls%%=() { npm i evil; }' bash -c ls"]])(
+    "asks on a code variable named in an attached option or with an unusual name: %j",
+    async (c) => {
+      expect((await parseBash(c)).concerns.join()).toMatch(/run code/);
+    },
+  );
+
+  it.each([["cat f | read x; (( x ))"], ["read x < f; (( x ))"], ["mapfile -t a < f; (( a ))"]])(
+    "treats values read from input as possible code where text is evaluated: %j",
+    async (c) => {
+      expect((await parseBash(c)).concerns.join()).toMatch(/evaluates/);
+    },
+  );
+
+  it("stays quiet on a read loop without arithmetic", async () => {
+    expect((await parseBash('while read -r line; do echo "$line"; done < f')).concerns).toEqual([]);
+  });
+});

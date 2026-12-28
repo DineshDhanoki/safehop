@@ -35,7 +35,9 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 200);
 
 // Variables whose value bash runs as code or uses to source a file: prompts (expanded with command substitution),
 // startup files for child shells, exported functions and shell options (xtrace prints PS4).
-const CODE_VARS = /^(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH_FUNC_.*)$/;
+const CODE_VARS = /^(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH_FUNC_[\s\S]*)$/;
+// The same names attached to a short option (`printf -vPS4`, `read -aPS4`).
+const CODE_VAR_OPTION = /^-[A-Za-z]*?(PS[0-4]|BASH_ENV|ENV|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|BASH_FUNC_[\s\S]*)$/;
 const DECLARATIONS = new Set(["declare", "typeset", "local", "readonly", "export"]);
 const NAME_TAKERS = new Set(["read", "mapfile", "readarray", "unset", "wait", "getopts"]);
 
@@ -146,12 +148,16 @@ export async function parseBash(cmd: string): Promise<ShellScript> {
       stmt(c.x, { pipeline: own, redirects });
       stmt(c.y, { pipeline: own, redirects });
     } else if (c.type === "CallExpr") {
-      const words = (c.args ?? []).map(word);
+      const words = (c.args ?? []).map((a: Node) => word(a));
       if (takesVariableName(words)) evaluates = true;
       const p = program(words);
       if (p?.prog && DECLARATIONS.has(p.prog)) concerns.add(`declares variables in a form Safehop does not read (${p.prog} run as a plain command)`);
-      for (const w of words) if (w.kind === "literal" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w.value)) checkName(w.value.slice(0, w.value.indexOf("=")));
-      if (p?.prog && (NAME_TAKERS.has(p.prog) || p.prog === "printf")) for (const a of p.rest) if (a !== undefined) checkName(a);
+      for (const w of words) if (w.kind === "literal" && w.value.indexOf("=") > 0) checkName(w.value.slice(0, w.value.indexOf("=")));
+      if (p?.prog && (NAME_TAKERS.has(p.prog) || p.prog === "printf")) {
+        for (const a of p.rest) if (a !== undefined) checkName(CODE_VAR_OPTION.exec(a)?.[1] ?? a);
+        // Values read from input are unknown text, like a substitution's output.
+        if (p.prog !== "printf" && p.prog !== "unset" && p.prog !== "wait") codeText = true;
+      }
       own.push({ words, assigns: assigns(c.assigns), redirects });
       // Substitutions run in this command's shell, so they share its pipeline and inherited redirects.
       visit(c.args, ctx);
