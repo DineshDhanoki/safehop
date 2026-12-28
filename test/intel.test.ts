@@ -31,6 +31,11 @@ describe("getPackument", () => {
     const fake: FetchJson = async () => ({ status: 503, body: null });
     await expect(getPackument("left-pad", fake)).rejects.toThrow(/503/);
   });
+
+  it("rejects a malformed packument", async () => {
+    const fake: FetchJson = async () => ({ status: 200, body: { name: "x", versions: "nope" } });
+    await expect(getPackument("x", fake)).rejects.toThrow(/malformed/);
+  });
 });
 
 describe("queryOsv", () => {
