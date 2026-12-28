@@ -60,6 +60,11 @@ describe("newInstallScript", () => {
     const p = pkg({ "1.0.0": { scripts: { preinstall: "curl x" } } }, {});
     expect(newInstallScript(ctx(p, "1.0.0", null))?.id).toBe("new-install-script");
   });
+  it("does not treat prototype keys as existing scripts", () => {
+    const before = Object.create({ postinstall: "inherited" }) as Record<string, string>;
+    const p = pkg({ "1.0.0": { scripts: before }, "1.0.1": { scripts: { postinstall: "x" } } }, {});
+    expect(newInstallScript(ctx(p, "1.0.1", "1.0.0"))?.id).toBe("new-install-script");
+  });
   it("is quiet when the script already existed", () => {
     const p = pkg({ "1.0.0": { scripts: { install: "a" } }, "1.0.1": { scripts: { install: "b" } } }, {});
     expect(newInstallScript(ctx(p, "1.0.1", "1.0.0"))).toBeNull();
@@ -108,6 +113,19 @@ describe("newDependency", () => {
     expect(s).toMatchObject({ id: "new-dependency", level: "warn" });
     expect(s?.message).toContain("flatmap-stream");
   });
+  it("catches dependency names that shadow Object.prototype", () => {
+    const p = pkg({ "1.0.0": { dependencies: {} }, "1.0.1": { dependencies: { constructor: "1.0.0" } } }, {});
+    expect(newDependency(ctx(p, "1.0.1", "1.0.0"))?.message).toContain("constructor");
+  });
+  it.each(["npm:evil@1.0.0", "github:attacker/lodash", "https://x/y.tgz", "file:../x"])(
+    "flags an existing dependency whose source moves to %s",
+    (spec) => {
+      const p = pkg({ "1.0.0": { dependencies: { lodash: "^4.17.0" } }, "1.0.1": { dependencies: { lodash: spec } } }, {});
+      const s = newDependency(ctx(p, "1.0.1", "1.0.0"));
+      expect(s?.id).toBe("new-dependency");
+      expect(s?.message).toContain("lodash");
+    },
+  );
   it("is quiet when the dependency list did not grow", () => {
     const p = pkg({ "1.0.0": { dependencies: { a: "1" } }, "1.0.1": { dependencies: { a: "2" } } }, {});
     expect(newDependency(ctx(p, "1.0.1", "1.0.0"))).toBeNull();

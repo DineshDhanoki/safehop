@@ -37,7 +37,7 @@ export function newPackage({ p, now }: SignalContext): Signal | null {
 export function newInstallScript({ p, version, prev }: SignalContext): Signal | null {
   const now = p.versions[version]?.scripts ?? {};
   const before = prev ? (p.versions[prev]?.scripts ?? {}) : {};
-  const added = INSTALL_SCRIPTS.filter((s) => s in now && !(s in before));
+  const added = INSTALL_SCRIPTS.filter((s) => Object.hasOwn(now, s) && !Object.hasOwn(before, s));
   if (added.length === 0) return null;
   const where = prev ? `(absent in ${prev})` : "(first version)";
   return warn("new-install-script", `${added.join(", ")} added in ${version} ${where}: runs code on install`);
@@ -65,12 +65,23 @@ export function publisherChange({ p, version, prev }: SignalContext): Signal | n
   return warn("publisher-change", `${version} was published by "${publisher}", who published none of the previous ${recent.length} versions (${[...new Set(recent)].join(", ")})`);
 }
 
+/** A plain semver range or dist-tag resolves from the registry under the same name; anything else (alias, git, URL, file) does not. */
+const isRegistrySpecifier = (spec: string) => semver.validRange(spec) !== null || /^[a-z0-9][a-z0-9._-]*$/i.test(spec);
+
 export function newDependency({ p, version, prev }: SignalContext): Signal | null {
   if (!prev) return null;
   const before = p.versions[prev]?.dependencies ?? {};
-  const added = Object.keys(p.versions[version]?.dependencies ?? {}).filter((d) => !(d in before));
-  if (added.length === 0) return null;
-  return warn("new-dependency", `${version} adds ${added.length === 1 ? "a dependency" : "dependencies"} not in ${prev}: ${added.join(", ")}`);
+  const now = p.versions[version]?.dependencies ?? {};
+  const added = Object.keys(now).filter((d) => !Object.hasOwn(before, d));
+  const moved = Object.keys(now).filter(
+    (d) => Object.hasOwn(before, d) && now[d] !== before[d] && !isRegistrySpecifier(now[d] ?? ""),
+  );
+  if (added.length === 0 && moved.length === 0) return null;
+  const parts = [
+    ...(added.length ? [`adds ${added.length === 1 ? "a dependency" : "dependencies"} not in ${prev}: ${added.join(", ")}`] : []),
+    ...(moved.length ? [`changes the source of ${moved.map((d) => `${d} to "${now[d]}"`).join(", ")}`] : []),
+  ];
+  return warn("new-dependency", `${version} ${parts.join("; ")}`);
 }
 
 export function sizeJump({ p, version, prev }: SignalContext): Signal | null {
