@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { previousVersion, resolveVersion } from "../src/fixsafety/resolve.js";
+import type { Packument } from "../src/types.js";
+
+const v = (version: string) => ({ name: "demo", version });
+const p: Packument = {
+  name: "demo",
+  "dist-tags": { latest: "1.2.0", next: "1.2.0-beta.1" },
+  versions: { "1.0.0": v("1.0.0"), "1.1.0": v("1.1.0"), "1.2.0-beta.1": v("1.2.0-beta.1"), "1.2.0": v("1.2.0") },
+  time: {
+    created: "2026-01-01T00:00:00Z",
+    "1.0.0": "2026-01-01T00:00:00Z",
+    "1.1.0": "2026-02-01T00:00:00Z",
+    "1.2.0-beta.1": "2026-03-01T00:00:00Z",
+    "1.2.0": "2026-04-01T00:00:00Z",
+    "1.2.1": "2026-05-01T00:00:00Z",
+  },
+};
+
+describe("resolveVersion", () => {
+  it("resolves dist-tags", () => {
+    expect(resolveVersion(p, "latest")).toEqual({ version: "1.2.0" });
+    expect(resolveVersion(p, "next")).toEqual({ version: "1.2.0-beta.1" });
+  });
+
+  it("resolves a range to the highest satisfying version", () => {
+    expect(resolveVersion(p, "^1.0.0")).toEqual({ version: "1.2.0" });
+  });
+
+  it("resolves an exact version", () => {
+    expect(resolveVersion(p, "1.1.0")).toEqual({ version: "1.1.0" });
+  });
+
+  it("detects a version that was unpublished", () => {
+    expect(resolveVersion(p, "1.2.1")).toEqual({ unpublished: "1.2.1" });
+  });
+
+  it("returns null when nothing matches", () => {
+    expect(resolveVersion(p, "9.9.9")).toBeNull();
+    expect(resolveVersion(p, "nonsense-tag")).toBeNull();
+  });
+});
+
+describe("previousVersion", () => {
+  it("returns the highest stable version below", () => {
+    expect(previousVersion(p, "1.2.0")).toBe("1.1.0");
+  });
+
+  it("returns null for the first version", () => {
+    expect(previousVersion(p, "1.0.0")).toBeNull();
+  });
+
+  it("compares a prerelease against earlier stable versions", () => {
+    expect(previousVersion(p, "1.2.0-beta.1")).toBe("1.1.0");
+  });
+});
