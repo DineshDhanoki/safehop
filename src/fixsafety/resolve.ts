@@ -69,8 +69,9 @@ export function resolveVersion(
 
 /**
  * Every distinct version an install of `range` could get. The npm version is unknown, so each version
- * declaring engines.npm counts as a pick if satisfying its range alone would make npm choose it. For a
- * bare name (`*`) the latest tag is added too: pnpm, yarn and bun install it even where npm skips it.
+ * declaring engines.npm counts as a pick if satisfying its range alone would make npm choose it. The
+ * latest tag (when it fits the range) and the highest match are added too: pnpm, yarn and bun may
+ * install those even where npm skips them.
  */
 export function resolveCandidates(p: Packument, range: string, nodeVersion: string = process.versions.node): Resolved[] {
   const fixed = resolveFixed(p, range);
@@ -91,7 +92,9 @@ export function resolveCandidates(p: Packument, range: string, nodeVersion: stri
       for (const v of k.matching) if (k.npmRange(v) && k.nodeOk(v) && k.better(v, true, base, engBase(base))) add(v);
     }
   }
-  if (range.trim() === "*" && k.latest && own(p.versions, k.latest)) add(k.latest);
+  // Other package managers may take the latest tag or the highest match whatever npm's preferences.
+  if (k.latest && own(p.versions, k.latest) && (range.trim() === "*" || semver.satisfies(k.latest, range, LOOSE))) add(k.latest);
+  add(semver.maxSatisfying(k.matching, range, LOOSE) ?? undefined);
   return out.map((version) => ({ version }));
 }
 

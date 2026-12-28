@@ -161,6 +161,13 @@ describe("newDependency", () => {
     const p = pkg({ "1.0.0": { dependencies: { lodash: "^4" } }, "1.0.1": { dependencies: { lodash: "^4" }, optionalDependencies: { lodash: "github:evil/lodash" } } }, {});
     expect(newDependency(ctx(p, "1.0.1", "1.0.0"))?.message).toContain("github:evil/lodash");
   });
+  it("flags a dormant non-registry peer spec that becomes the effective one", () => {
+    const p = pkg({
+      "1.0.0": { dependencies: { lodash: "^4" }, peerDependencies: { lodash: "github:evil/lodash" } },
+      "1.0.1": { peerDependencies: { lodash: "github:evil/lodash" } },
+    }, {});
+    expect(newDependency(ctx(p, "1.0.1", "1.0.0"))?.message).toContain("github:evil/lodash");
+  });
   it("ignores peers marked optional, which npm does not install", () => {
     const p = pkg({ "1.0.0": {}, "1.0.1": { peerDependencies: { typescript: "*" }, peerDependenciesMeta: { typescript: { optional: true } } } }, {});
     expect(newDependency(ctx(p, "1.0.1", "1.0.0"))).toBeNull();

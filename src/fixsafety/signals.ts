@@ -92,14 +92,29 @@ function installedDeps(v: PackumentVersion | undefined): Map<string, string[]> {
   return out;
 }
 
+/** The spec npm actually uses per name: optionalDependencies over dependencies over required peers. */
+function effectiveDeps(all: Map<string, string[]>, v: PackumentVersion | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const d of all.keys()) {
+    const pick = [v?.optionalDependencies, v?.dependencies, v?.peerDependencies].find((f) => f && Object.hasOwn(f, d));
+    if (pick) out.set(d, pick[d] as string);
+  }
+  return out;
+}
+
 export function newDependency({ p, version, prev }: SignalContext): Signal | null {
   if (!prev) return null;
   const before = installedDeps(p.versions[prev]);
   const now = installedDeps(p.versions[version]);
   const added = [...now.keys()].filter((d) => !before.has(d));
+  const effBefore = effectiveDeps(before, p.versions[prev]);
+  const effNow = effectiveDeps(now, p.versions[version]);
   const moved = [...now.entries()].flatMap(([d, specs]) => {
     const old = before.get(d);
-    const swapped = old && specs.find((s) => !old.includes(s) && !isRegistryRange(s));
+    if (!old) return [];
+    const eff = effNow.get(d);
+    const effectiveSwap = eff !== undefined && eff !== effBefore.get(d) && !isRegistryRange(eff) ? eff : undefined;
+    const swapped = effectiveSwap ?? specs.find((s) => !old.includes(s) && !isRegistryRange(s));
     return swapped === undefined ? [] : [`${clean(d)} to "${clean(swapped)}"`];
   });
   if (added.length === 0 && moved.length === 0) return null;

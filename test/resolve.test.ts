@@ -88,7 +88,17 @@ describe("resolveVersion", () => {
   it("adds the latest tag for a bare name, which pnpm, yarn and bun install even when npm skips it", () => {
     const q: Packument = { ...p, "dist-tags": { latest: "1.3.0" }, versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), deprecated: "pwned" } } };
     expect(resolveCandidates(q, "*", "22.0.0")).toEqual(expect.arrayContaining([{ version: "1.2.0" }, { version: "1.3.0" }]));
-    expect(resolveCandidates(q, "^1.0.0", "22.0.0")).toEqual([{ version: "1.2.0" }]);
+    expect(resolveCandidates(q, "^2.0.0", "22.0.0")).toEqual([]);
+  });
+
+  it("adds latest and the highest match for any range, which other package managers may pick", () => {
+    const q: Packument = {
+      ...p,
+      "dist-tags": { latest: "1.3.0" },
+      versions: { ...p.versions, "1.3.0": { ...v("1.3.0"), deprecated: "pwned" }, "1.4.0": { ...v("1.4.0"), deprecated: "old" } },
+    };
+    const got = resolveCandidates(q, "^1.0.0", "22.0.0");
+    expect(got).toEqual(expect.arrayContaining([{ version: "1.2.0" }, { version: "1.3.0" }, { version: "1.4.0" }]));
   });
 
   it("stays a single pick when latest fits and has no engines.npm", () => {

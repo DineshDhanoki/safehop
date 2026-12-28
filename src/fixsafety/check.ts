@@ -26,6 +26,8 @@ export interface CheckDeps {
 
 /** Signals that compare against a baseline version; run once per baseline. */
 const DIFF_SIGNALS = [newInstallScript, provenanceDropped, publisherChange, newDependency, sizeJump];
+/** Most versions one check looks at; a package that could resolve to more is not called ok. */
+export const MAX_CANDIDATES = 5;
 /** A fresh version showing any of these looks like an account takeover. */
 const TAKEOVER: SignalId[] = ["new-install-script", "provenance-dropped", "publisher-change"];
 
@@ -46,10 +48,21 @@ export async function checkPackage(rawInput: string, deps: CheckDeps): Promise<C
     }
     const candidates = resolveCandidates(p, spec.range);
     if (candidates.length === 0) throw new UsageError(`no version of ${clean(spec.name)} matches "${clean(spec.range)}"`);
-    const results: CheckResult[] = [];
-    for (const resolved of candidates) results.push(await checkResolved(raw, spec.name, p, resolved, deps));
-    const worst = worstVerdict(results);
-    return results.find((r) => r.verdict === worst) as CheckResult;
+    const checked = candidates.slice(0, MAX_CANDIDATES);
+    const results = await Promise.all(checked.map((resolved) => checkResolved(raw, spec.name, p, resolved, deps)));
+    const worst = results.find((r) => r.verdict === worstVerdict(results)) as CheckResult;
+    if (candidates.length <= MAX_CANDIDATES) return worst;
+    return verdictOf({
+      ...worst,
+      signals: [
+        ...worst.signals,
+        {
+          id: "unverifiable",
+          level: "warn",
+          message: `${clean(spec.name)}@${clean(spec.range)} could install any of ${candidates.length} versions depending on the package manager and npm version; checked ${MAX_CANDIDATES}. Pin an exact version.`,
+        },
+      ],
+    });
   } catch (err) {
     if (err instanceof UsageError) throw err;
     return { input: raw, name: spec.name, verdict: "unknown", signals: [{ id: "network", level: "warn", message: `could not check: ${clean((err as Error).message)}` }] };

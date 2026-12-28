@@ -134,4 +134,27 @@ describe("checkPackage resolution ambiguity and input hygiene", () => {
     const r = await checkPackage("github:a/b\u001b[2J\n\u202e", { fetchJson, now: DEMO_NOW });
     expect(r.input).not.toMatch(/[\u0000-\u001f\u202e]/);
   });
+
+  it("caps the versions it checks and refuses to call an over-ambiguous package ok", async () => {
+    const versions: Packument["versions"] = {};
+    const time: Record<string, string> = { created: "2024-01-01T00:00:00Z" };
+    for (let i = 0; i < 12; i++) {
+      const ver = `1.${i}.0`;
+      versions[ver] = { name: "amb", version: ver, engines: { npm: `>=${i}` } };
+      time[ver] = "2024-01-01T00:00:00Z";
+    }
+    const packument: Packument = { name: "amb", "dist-tags": { latest: "1.11.0" }, versions, time };
+    let osvCalls = 0;
+    const fake: FetchJson = async (url) => {
+      if (url.includes("osv")) {
+        osvCalls++;
+        return { status: 200, body: {} };
+      }
+      return { status: 200, body: packument };
+    };
+    const r = await checkPackage("amb@^1.0.0", { fetchJson: fake, now: DEMO_NOW });
+    expect(osvCalls).toBeLessThanOrEqual(5);
+    expect(r.verdict).not.toBe("ok");
+    expect(r.signals.map((s) => s.message).join(" ")).toMatch(/versions/);
+  });
 });
