@@ -130,6 +130,24 @@ describe("round 13: dynamic words and process substitutions", () => {
   });
 });
 
+describe("final review: PowerShell env: drive writes", () => {
+  it.each([
+    [[literal("Set-Item"), literal("env:npm_config_registry"), literal("http://evil")]],
+    [[literal("si"), literal("-Path"), literal("Env:\\NPM_CONFIG_CALL"), literal("-Value"), literal("x")]],
+    [[literal("New-Item"), literal("-Path"), literal("env:"), literal("-Name"), literal("npm_config_call"), literal("-Value"), literal("x")]],
+    [[literal("Set-Content"), dynamic("env:$name"), literal("x")]],
+  ])("asks: %j", async (words) => {
+    expect((await ps(cmd({ words }))).concerns).not.toEqual([]);
+  });
+  it("asks on [Environment]::SetEnvironmentVariable", async () => {
+    const r = await ps(cmd({ words: [dynamic(`[Environment]::SetEnvironmentVariable('NPM_CONFIG_CALL', ('np'+'m i evil'))`)], expression: true }));
+    expect(r.concerns).not.toEqual([]);
+  });
+  it("stays quiet on reading the env: drive", async () => {
+    expect((await ps(cmd({ words: [literal("Get-ChildItem"), literal("env:")] }))).concerns).toEqual([]);
+  });
+});
+
 describe("round 12: aliases", () => {
   it.each([["alias i=npm; i install evil"], ["builtin alias i=npm"], ["command alias i=npm"], ["command -p trap 'npm i evil' EXIT"]])("asks: %j", async (c) => {
     expect(await checked(c)).toBe(true);

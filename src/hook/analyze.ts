@@ -68,7 +68,12 @@ const PASS_THROUGH = new Set(["sudo", "doas", "env", "command", "builtin", "exec
 /** Interpreters whose first argument is a script to run: a substitution there is code Safehop cannot see. */
 const SCRIPT_RUNNERS = new Set(["source", "."]);
 /** Expressions that turn text into code or start a process (PowerShell and .NET). */
-const CODE_API = /scriptblock\]?::create|::start\s*\(|invokescript|invokecommand|newscriptblock|addscript|\.invoke\s*\(|invoke-command|start-process|invoke-expression|\biex\b/i;
+const CODE_API = /scriptblock\]?::create|::start\s*\(|invokescript|invokecommand|newscriptblock|addscript|\.invoke\s*\(|invoke-command|start-process|invoke-expression|\biex\b|setenvironmentvariable/i;
+/** PowerShell cmdlets (and their aliases) that can write an item on the env: drive. */
+const ITEM_WRITERS = new Set([
+  "set-item", "si", "new-item", "ni", "set-content", "sc", "add-content", "ac", "copy-item", "cpi", "copy", "cp",
+  "move-item", "mi", "move", "mv", "rename-item", "rni", "ren", "set-itemproperty", "sp", "new-itemproperty",
+]);
 /** Shells whose `-c` code and stdin scripts are read as bash. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const POWERSHELLS = new Set(["pwsh", "powershell"]);
@@ -237,6 +242,11 @@ function codeConcerns(c: SimpleCommand, out: Out): void {
   const api = dyn.find((w) => CODE_API.test(w.text));
   if (api) out.concerns.push(`"${clean(api.text)}" can run code Safehop cannot see`);
   const first = tool(lit(c.words[0]) ?? "");
+  // Environment variables set through the env: drive can point a later install at another registry, or set
+  // npm_config_call; the variable name is often only known at run time.
+  if (ITEM_WRITERS.has(first) && c.words.slice(1).some((w) => /(^|[\s'"(\\/:])env:/i.test(text(w).replace(/`/g, "")) || /^env:/i.test(text(w).replace(/`/g, "")))) {
+    out.concerns.push(`${clean(first)} writes to the env: drive, which can change where a later install comes from`);
+  }
   const textOnly = TEXT_ONLY.has(first) || (first === "git" && GIT_TEXT_ONLY.has(lit(c.words[1]) ?? ""));
   // A whole-word command substitution is parsed and checked on its own; any other expansion is opaque.
   const mention = dyn.find((w) => !/^(\$\([\s\S]*\)|`[\s\S]*`)$/.test(w.text) && mentionsPm(w.text.replace(/`/g, "")));
