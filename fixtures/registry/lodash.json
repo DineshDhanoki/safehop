@@ -29,11 +29,51 @@
       "dist": {
         "unpackedSize": 1412415
       }
+    },
+    "4.17.23": {
+      "name": "lodash",
+      "version": "4.17.23",
+      "scripts": {
+        "test": "echo \"See https://travis-ci.org/lodash-archive/lodash-cli for testing details.\""
+      },
+      "_npmUser": {
+        "name": "jdalton"
+      },
+      "dist": {
+        "unpackedSize": 1411664
+      }
+    },
+    "4.18.0": {
+      "name": "lodash",
+      "version": "4.18.0",
+      "scripts": {
+        "test": "echo \"See https://travis-ci.org/lodash-archive/lodash-cli for testing details.\""
+      },
+      "_npmUser": {
+        "name": "jdalton"
+      },
+      "deprecated": "Bad release. Please use lodash@4.17.21 instead.",
+      "dist": {
+        "unpackedSize": 1413943
+      }
+    },
+    "4.18.1": {
+      "name": "lodash",
+      "version": "4.18.1",
+      "scripts": {
+        "test": "echo \"See https://travis-ci.org/lodash-archive/lodash-cli for testing details.\""
+      },
+      "_npmUser": {
+        "name": "jdalton"
+      },
+      "dist": {
+        "unpackedSize": 1413741
+      }
     }
   },
   "time": {
     "created": "2012-04-23T16:37:11.912Z",
-    "modified": "2026-12-28T00:36:12.409Z",
+    "modified": "2026-12-29T00:39:41.956Z",
     "0.1.0": "2012-04-23T16:37:12.603Z",
     "0.2.0": "2012-05-22T04:06:24.044Z",
     "0.2.1": "2012-05-24T21:53:08.449Z",

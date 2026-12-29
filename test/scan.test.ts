@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { noCache } from "../src/intel/cache.js";
+import { KEV_URL } from "../src/intel/kev.js";
+import { OSV_QUERYBATCH, replayFetchJson } from "../src/intel/http.js";
+import { scanExitCode, scanProject, type ScanDeps, type ScanResult } from "../src/scan/scan.js";
+import type { FetchJson } from "../src/types.js";
+
+const replay = replayFetchJson("fixtures");
+const deps: ScanDeps = { fetchJson: replay, now: new Date("2026-12-28T12:00:00Z"), cache: noCache };
+const failing = (match: (url: string) => boolean): FetchJson => async (url, init) => {
+  if (match(url)) throw new Error("offline");
+  return replay(url, init);
+};
+
+describe("scanProject", () => {
+  it("scans a project end to end from replayed responses", async () => {
+    const r = await scanProject("test/projects/small", deps);
+    expect(r.findings.map((f) => `${f.name}@${f.version}:${f.tier}`)).toEqual(["flatmap-stream@0.1.1:malware", "lodash@4.17.20:epss"]);
+    expect(r.findings[1]?.fix).toBe("4.18.0");
+    expect(r.findings[1]?.fixCheck).toEqual({ verdict: "warn", reasons: ["known vulnerabilities: GHSA-f23m-r3pf-42rh"] });
+    expect(r.findings[0]?.fixCheck).toBeUndefined();
+    expect(r.summary).toEqual({ packages: 3, advisories: 7, findings: 2, shown: 2 });
+    expect(r.lockfile.kind).toBe("npm");
+    expect(r.sources).toContain("EPSS scores from FIRST.org (https://www.first.org/epss)");
+    expect(r.notes).toEqual([]);
+  });
+
+  it("reports a fix check that cannot run as unknown instead of failing the scan", async () => {
+    const noRegistry: FetchJson = async (url, init) => (url.startsWith("https://registry.npmjs.org/") ? { status: 503, body: null } : replay(url, init));
+    const r = await scanProject("test/projects/small", { ...deps, fetchJson: noRegistry });
+    expect(r.findings[1]?.fixCheck?.verdict).toBe("unknown");
+    const gone: FetchJson = async (url, init) =>
+      url === "https://registry.npmjs.org/lodash" ? { status: 200, body: { name: "lodash", "dist-tags": {}, versions: {}, time: {} } } : replay(url, init);
+    const r2 = await scanProject("test/projects/small", { ...deps, fetchJson: gone });
+    expect(r2.findings[1]?.fixCheck?.verdict).toBe("unknown");
+    expect(r2.findings[1]?.fixCheck?.reasons[0]).toMatch(/4\.18\.0/);
+  });
+
+  it("fails the scan when OSV cannot be reached", async () => {
+    await expect(scanProject("test/projects/small", { ...deps, fetchJson: failing((u) => u === OSV_QUERYBATCH) })).rejects.toThrow();
+  });
+
+  it("adds the KEV note and still ranks when KEV is down", async () => {
+    const r = await scanProject("test/projects/small", { ...deps, fetchJson: failing((u) => u === KEV_URL) });
+    expect(r.notes).toEqual(["KEV unavailable: exploited bugs may be ranked too low"]);
+    expect(r.findings.map((f) => f.name)).toEqual(["flatmap-stream", "lodash"]);
+  });
+
+  it("adds the EPSS note when FIRST is down", async () => {
+    const r = await scanProject("test/projects/small", { ...deps, fetchJson: failing((u) => u.includes("api.first.org")) });
+    expect(r.notes).toEqual(["EPSS unavailable: exploit likelihood not used in ranking"]);
+    expect(r.findings[1]?.tier).toBe("other");
+  });
+
+  it("never sends skipped packages to OSV", async () => {
+    const bodies: string[] = [];
+    const recording: FetchJson = async (url, init) => {
+      if (url === OSV_QUERYBATCH) bodies.push(init?.body ?? "");
+      return replay(url, init);
+    };
+    const r = await scanProject("test/projects/skips", { ...deps, fetchJson: recording });
+    const names = bodies.flatMap((b) => (JSON.parse(b) as { queries: { package: { name: string } }[] }).queries.map((q) => q.package.name));
+    expect(names).toEqual(["left-pad"]);
+    expect(r.skipped.map((s) => s.reason).sort()).toEqual(["invalid name or version", "private registry"]);
+  });
+
+  it("asks OSV nothing for a project with no scannable packages", async () => {
+    const calls: string[] = [];
+    const r = await scanProject("test/projects/none", {
+      ...deps,
+      fetchJson: async (url, init) => {
+        calls.push(url);
+        return replay(url, init);
+      },
+    });
+    expect(calls.filter((u) => u === OSV_QUERYBATCH)).toEqual([]);
+    expect(r.findings).toEqual([]);
+    expect(r.summary.packages).toBe(0);
+  });
+});
+
+describe("scanExitCode", () => {
+  const result = (tiers: string[]): ScanResult =>
+    ({ findings: tiers.map((tier) => ({ tier })), summary: { findings: tiers.length } }) as unknown as ScanResult;
+
+  it("exit code: 1 on malware or KEV, 1 on any finding with strict, else 0", () => {
+    expect(scanExitCode(result(["malware"]), false)).toBe(1);
+    expect(scanExitCode(result(["kev"]), false)).toBe(1);
+    expect(scanExitCode(result(["epss", "other"]), false)).toBe(0);
+    expect(scanExitCode(result(["other"]), true)).toBe(1);
+    expect(scanExitCode(result([]), true)).toBe(0);
+  });
+});

@@ -1,10 +1,11 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { noCache } from "../src/intel/cache.js";
 import { replayFetchJson } from "../src/intel/http.js";
 import { createServer } from "../src/mcp/server.js";
 
-const deps = { fetchJson: replayFetchJson("fixtures"), now: new Date("2026-12-28T12:00:00Z") };
+const deps = { fetchJson: replayFetchJson("fixtures"), now: new Date("2026-12-28T12:00:00Z"), cache: noCache };
 let close: (() => Promise<void>) | undefined;
 
 async function connect() {
@@ -29,8 +30,8 @@ afterEach(async () => {
 describe("MCP server", () => {
   it("lists both tools with install guidance", async () => {
     const { tools } = await (await connect()).listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["check_install_plan", "check_package"]);
-    for (const t of tools) expect(t.description).toContain("Do not install if verdict is block");
+    expect(tools.map((t) => t.name).sort()).toEqual(["check_install_plan", "check_package", "scan_project"]);
+    for (const t of tools.filter((x) => x.name !== "scan_project")) expect(t.description).toContain("Do not install if verdict is block");
   });
 
   it("check_package blocks the poisoned demo and explains why", async () => {
@@ -61,5 +62,20 @@ describe("MCP server", () => {
     expect(big.isError).toBe(true);
     const long = await client.callTool({ name: "check_package", arguments: { name: "a".repeat(300) } });
     expect(long.isError).toBe(true);
+  });
+
+  it("scan_project returns a summary line and JSON", async () => {
+    const r = await (await connect()).callTool({ name: "scan_project", arguments: { path: "test/projects/small" } });
+    const [first, ...rest] = text(r).split("\n");
+    expect(first).toBe("2 THAT MATTER  3 packages, 7 advisories: flatmap-stream@0.1.1 (malware), lodash@4.17.20 (high)");
+    expect(JSON.parse(rest.join("\n")).findings).toHaveLength(2);
+  });
+
+  it("scan_project answers UNKNOWN for a path that is not a directory", async () => {
+    const client = await connect();
+    const file = await client.callTool({ name: "scan_project", arguments: { path: "package.json" } });
+    expect(text(file)).toMatch(/^UNKNOWN  package\.json is not a directory/);
+    const two = await client.callTool({ name: "scan_project", arguments: { path: "test/projects/two-locks" } });
+    expect(text(two)).toMatch(/^UNKNOWN  found package-lock\.json and pnpm-lock\.yaml/);
   });
 });

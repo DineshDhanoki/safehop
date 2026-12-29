@@ -1,7 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { checkSpec, type CheckDeps } from "../fixsafety/check.js";
+import { statSync } from "node:fs";
+import { checkSpec } from "../fixsafety/check.js";
+import { clean } from "../fixsafety/signals.js";
 import { summaryLine, toJson } from "../report/format.js";
+import { scanSummaryLine, scanToJson } from "../report/scan-format.js";
+import { scanProject, type ScanDeps } from "../scan/scan.js";
 import type { CheckResult } from "../types.js";
 
 const GUIDANCE = "Call before installing any npm package. Do not install if verdict is block; ask the user if warn or unknown.";
@@ -14,7 +18,7 @@ function report(results: CheckResult[]) {
   return { content: [{ type: "text" as const, text: `${summaryLine(results)}\n${toJson(results)}` }] };
 }
 
-export function createServer(deps: CheckDeps): McpServer {
+export function createServer(deps: ScanDeps): McpServer {
   const server = new McpServer({ name: "safehop", version: "0.1.0" });
 
   server.registerTool(
@@ -37,6 +41,33 @@ export function createServer(deps: CheckDeps): McpServer {
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async ({ packages }) => report(await Promise.all(packages.map((p) => checkSpec(p, deps)))),
+  );
+
+  server.registerTool(
+    "scan_project",
+    {
+      title: "Rank the vulnerabilities that matter in a project",
+      description:
+        "Reads the project's package-lock.json or pnpm-lock.yaml, looks up every package in OSV, and returns the top 3 findings (plus every malware and exploited one) with a fix version and whether that fix is safe to install. The first line summarises.",
+      inputSchema: { path: z.string().min(1).max(4096) },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ path }) => {
+      const unknown = (message: string) => ({ content: [{ type: "text" as const, text: `UNKNOWN  ${clean(message)}` }] });
+      let isDir = false;
+      try {
+        isDir = statSync(path).isDirectory();
+      } catch {
+        // missing or unreadable: reported below
+      }
+      if (!isDir) return unknown(`${path} is not a directory`);
+      try {
+        const r = await scanProject(path, deps);
+        return { content: [{ type: "text" as const, text: `${scanSummaryLine(r)}\n${scanToJson(r)}` }] };
+      } catch (e) {
+        return unknown(e instanceof Error ? e.message : String(e));
+      }
+    },
   );
 
   return server;
