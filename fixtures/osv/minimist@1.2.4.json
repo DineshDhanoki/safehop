@@ -1,0 +1,8 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-xvch-5gv4-984h",
+      "summary": "Prototype Pollution in minimist"
+    }
+  ]
+}

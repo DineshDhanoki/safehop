@@ -1,0 +1,16 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-9x64-5r7x-2q53",
+      "summary": "Malicious Package in flatmap-stream"
+    },
+    {
+      "id": "GHSA-mh6f-8j2x-4483",
+      "summary": "Critical severity vulnerability that affects event-stream and flatmap-stream"
+    },
+    {
+      "id": "MAL-2025-20690",
+      "summary": "Malicious code in flatmap-stream (npm)"
+    }
+  ]
+}

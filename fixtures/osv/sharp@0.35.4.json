@@ -1,0 +1,8 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "summary": "sharp : Vulnerability in librsvg dependency CVE-2026-96889"
+    }
+  ]
+}

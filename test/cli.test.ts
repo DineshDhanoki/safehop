@@ -95,3 +95,37 @@ describe("safehop hook claude never exits without a decision", () => {
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask");
   });
 });
+
+describe("safehop scan", () => {
+  it("prints the ranked report and exits 1 on malware", async () => {
+    const r = await run(["scan", "test/projects/small"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/^safehop scan: .*package-lock\.json, 3 packages, 7 advisories, 2 that matter/);
+    expect(r.out).toContain("MALWARE");
+  });
+
+  it("safehop scan exits 2 with a message when two lockfiles exist", async () => {
+    const r = await run(["scan", "test/projects/two-locks"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^safehop: found package-lock\.json and pnpm-lock\.yaml: use --lockfile/);
+  });
+
+  it("safehop scan --json prints the ScanResult", async () => {
+    const r = await run(["scan", "test/projects/small", "--json"]);
+    const parsed = JSON.parse(r.out) as { findings: { name: string }[]; summary: { findings: number } };
+    expect(parsed.findings.map((f) => f.name)).toEqual(["flatmap-stream", "lodash"]);
+    expect(parsed.summary.findings).toBe(2);
+  });
+
+  it("uses --lockfile and defaults to the current directory", async () => {
+    const r = await run(["scan", "--lockfile", "test/projects/two-locks/package-lock.json", "--json"]);
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.out).lockfile.kind).toBe("npm");
+  });
+
+  it("exits 2 when the directory has no lockfile", async () => {
+    const r = await run(["scan", "test/projects"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/no lockfile found/);
+  });
+});

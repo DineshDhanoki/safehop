@@ -1,0 +1,118 @@
+import { clean } from "../fixsafety/signals.js";
+import { addSkip, dedupe, isScannable, LockfileError, stripBom, type InstalledPackage, type LockfileResult, type SkippedPackage } from "./types.js";
+
+interface NpmEntry {
+  name?: string;
+  version?: string;
+  resolved?: string;
+  link?: boolean;
+  dev?: boolean;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+}
+
+const NM = "node_modules/";
+const PUBLIC_REGISTRY = "registry.npmjs.org";
+
+const isImporter = (key: string) => key === "" || !key.split("/").includes("node_modules");
+const lastName = (key: string) => {
+  const i = key.lastIndexOf(NM);
+  return i === -1 ? key : key.slice(i + NM.length);
+};
+/** The next location Node would search after `loc` (`null` once past the root). */
+function parentLocation(loc: string): string | null {
+  if (loc === "") return null;
+  const i = loc.lastIndexOf(`/${NM}`);
+  if (i !== -1) return loc.slice(0, i);
+  return "";
+}
+
+/** Why a lockfile entry is not sent to OSV, or null if it is a public registry package. */
+function skipReason(entry: NpmEntry): string | null {
+  if (entry.link) return "workspace link";
+  const r = entry.resolved;
+  if (r === undefined) return null;
+  if (r.startsWith("git") || r.startsWith("github:")) return "git";
+  if (r.startsWith("file:")) return "local";
+  try {
+    const url = new URL(r);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "git";
+    if (url.hostname !== PUBLIC_REGISTRY) return "private registry";
+  } catch {
+    return "local";
+  }
+  return null;
+}
+
+export function parseNpmLock(text: string, file: string): LockfileResult {
+  let data: { lockfileVersion?: unknown; packages?: unknown };
+  try {
+    data = JSON.parse(stripBom(text)) as typeof data;
+  } catch {
+    throw new LockfileError(`${file} is not valid JSON`);
+  }
+  if (data.lockfileVersion !== 2 && data.lockfileVersion !== 3) {
+    if (data.lockfileVersion === 1 || data.lockfileVersion === undefined) {
+      throw new LockfileError(`${file} lockfileVersion 1 is not supported: run npm install with npm 7 or newer to upgrade it`);
+    }
+    throw new LockfileError(`${file} lockfileVersion ${clean(String(data.lockfileVersion))} is not supported`);
+  }
+  if (typeof data.packages !== "object" || data.packages === null) throw new LockfileError(`${file} has no "packages" section`);
+  const entries = data.packages as Record<string, NpmEntry>;
+
+  const skipped: SkippedPackage[] = [];
+  const reached = new Map<string, { depth: number; path: string[] }>();
+  const queue: { loc: string; depth: number; path: string[] }[] = [];
+
+  const resolve = (from: string, dep: string): string | null => {
+    for (let loc: string | null = from; loc !== null; loc = parentLocation(loc)) {
+      const key = loc === "" ? `${NM}${dep}` : `${loc}/${NM}${dep}`;
+      if (key in entries) return key;
+    }
+    return null;
+  };
+  const nameOf = (key: string) => entries[key]?.name ?? lastName(key);
+
+  const visit = (from: string, deps: Record<string, string> | undefined, depth: number, path: string[]) => {
+    for (const dep of Object.keys(deps ?? {})) {
+      const key = resolve(from, dep);
+      if (key === null || reached.has(key) || isImporter(key)) continue;
+      const next = { depth: depth + 1, path: [...path, nameOf(key)] };
+      reached.set(key, next);
+      if (!entries[key]?.link) queue.push({ loc: key, ...next });
+    }
+  };
+
+  for (const key of Object.keys(entries).filter(isImporter)) {
+    const e = entries[key] ?? {};
+    for (const deps of [e.dependencies, e.devDependencies, e.optionalDependencies, e.peerDependencies]) visit(key, deps, 0, []);
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const { loc, depth, path } = queue[i] as (typeof queue)[number];
+    const e = entries[loc] ?? {};
+    for (const deps of [e.dependencies, e.optionalDependencies, e.peerDependencies]) visit(loc, deps, depth, path);
+  }
+
+  const found: InstalledPackage[] = [];
+  for (const [key, entry] of Object.entries(entries)) {
+    if (isImporter(key)) continue;
+    const name = nameOf(key);
+    const reason = skipReason(entry);
+    if (reason) {
+      addSkip(skipped, name, reason);
+      continue;
+    }
+    const version = entry.version ?? "";
+    if (!isScannable(name, version)) {
+      addSkip(skipped, name, "invalid name or version");
+      continue;
+    }
+    const where = reached.get(key);
+    const path = where?.path ?? key.split(NM).filter(Boolean).map((s) => s.replace(/\/$/, ""));
+    const depth = where?.depth ?? path.length;
+    found.push({ name, version, direct: depth === 1 && where !== undefined, devOnly: entry.dev === true, depth, path });
+  }
+  return { kind: "npm", file, lockfileVersion: String(data.lockfileVersion), packages: dedupe(found), skipped };
+}

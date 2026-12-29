@@ -1,0 +1,8 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-fxqj-rqcc-2cmp",
+      "summary": "PostCSS: incomplete fix of GHSA-6g55-p6wh-862q — attacker-controlled sourceMappingURL reads arbitrary .map files when `from` is unset"
+    }
+  ]
+}

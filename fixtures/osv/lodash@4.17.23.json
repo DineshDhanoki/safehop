@@ -1,0 +1,12 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-f23m-r3pf-42rh",
+      "summary": "lodash vulnerable to prototype pollution via array-path bypass in `_.unset`, `_.omit`, and `_.pullAt"
+    },
+    {
+      "id": "GHSA-r5fr-rjxr-66jc",
+      "summary": "lodash vulnerable to Code Injection via `_.template` imports key names"
+    }
+  ]
+}
