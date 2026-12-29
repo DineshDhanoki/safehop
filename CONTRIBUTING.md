@@ -40,6 +40,23 @@ SAFEHOP_FIXTURES=fixtures SAFEHOP_NOW=2026-12-28T12:00:00Z npm run dev -- check 
 4. Add tests in `test/signals.test.ts` (unit) and `test/check.test.ts` (against a fixture).
 5. Add a row to the signal table in [README.md](README.md).
 
+## Changing how the hook reads commands
+
+The hook parses a command first, then checks what it found:
+
+- [src/hook/shell/bash.ts](src/hook/shell/bash.ts) and
+  [src/hook/shell/powershell.ts](src/hook/shell/powershell.ts) turn a command into simple commands made of
+  words that are either literal (exactly what the program receives) or dynamic (a variable or substitution).
+- [src/hook/analyze.ts](src/hook/analyze.ts) holds the package-manager rules: which subcommands install,
+  which flags take values, which wrappers and interpreters pass a command on.
+- [src/hook/command.ts](src/hook/command.ts) picks the parser for the shell and applies the length and
+  whitespace checks.
+
+The bash parser only reads syntax-tree node types listed in `ALLOWED` in `bash.ts`; any other node asks.
+To support a new node type, add a test in `test/shell-bash.test.ts` showing a command that uses it
+(including one that hides an install inside it), then move the type from `REJECTED` to `ALLOWED` and make
+the walk read it. A test checks that every node type sh-syntax defines is in one of the two lists.
+
 ## Recording a fixture
 
 ```sh

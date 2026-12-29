@@ -276,6 +276,19 @@ describe("runClaudeHook", () => {
     (JSON.parse(stdout) as { hookSpecificOutput: { hookEventName: string; permissionDecision: string; permissionDecisionReason: string } })
       .hookSpecificOutput;
 
+  it("parses PowerShell tool commands with PowerShell rules", async () => {
+    const out = await runClaudeHook(input("& $env:PM i evil", "PowerShell"), deps);
+    expect(decision(out.stdout).permissionDecision).toBe("ask");
+  });
+  it("asks when the PowerShell tool runs but PowerShell cannot be found", async () => {
+    const out = await runClaudeHook(input("npm i left-pad", "PowerShell"), deps, { powershellExe: "C:/nope/pwsh.exe" });
+    expect(decision(out.stdout).permissionDecision).toBe("ask");
+  });
+  it("reads a Bash tool command by bash rules only", async () => {
+    // Bash keeps the backtick-newline as a command substitution, so this is a single evil install.
+    expect((await runClaudeHook(input("echo a`\nnpm i evil`"), deps)).stdout).not.toBe("");
+  });
+
   it("denies a poisoned version and says why", async () => {
     const r = await runClaudeHook(input("npm i safehop-demo-axioslike"), deps);
     const d = decision(r.stdout);

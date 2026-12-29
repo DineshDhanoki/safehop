@@ -79,6 +79,13 @@ Then add this to `~/.claude/settings.json` (all projects) or `.claude/settings.j
 A network failure, a check that takes longer than 25 seconds, or an error inside Safehop never silently
 lets an install through: each one becomes a question to you.
 
+**How the hook reads a command.** Each command is read by a real parser for the shell that will run it:
+Bash tool commands by [sh-syntax](https://www.npmjs.com/package/sh-syntax) (the mvdan/sh bash parser),
+PowerShell tool commands by PowerShell's own parser, which Safehop starts with the command on stdin and
+never runs. Safehop then looks at the exact words each command will receive, including commands inside
+pipelines, substitutions, functions, `bash -c`, `pwsh -c`, `eval` and `iex` (three levels deep). Anything
+the parser rejects, or any shell feature Safehop does not explicitly understand, is sent to you to approve.
+
 ### 3. MCP server (any MCP client)
 
 ```sh
@@ -128,8 +135,12 @@ Safehop is honest about what it does not do:
 - **The incident fixtures are reconstructions.** npm removed the malicious event-stream 3.3.6 and
   ua-parser-js 0.7.29, so the test data for them is rebuilt from public incident reports. See
   [fixtures/README.md](fixtures/README.md).
-- **The hook reads commands; it is not a shell.** Commands it cannot fully follow (shell expansion,
-  `eval`, piping into an interpreter, unusual flags) are sent to you to approve, not allowed.
+- **Variables and substitutions are never resolved.** When a package-manager command or the program name
+  depends on `$VAR`, `$(...)` or similar, Safehop can't know the value, so you are asked to approve.
+- **Scripts on disk aren't followed.** `bash install.sh` or `./setup.ps1` is not opened and read.
+- **`cmd.exe` syntax isn't parsed.** `cmd /c` with a package-manager command in it is sent to you to approve.
+- **PowerShell commands take about half a second to check**, because PowerShell's own parser is started
+  for each one. Bash commands take about a millisecond.
 - **Installs with no package names are not checked.** `npm install`, `npm ci`, `pnpm install` and `yarn`
   install what package.json and the lockfile say. An agent that edits package.json and then runs a bare
   `npm install` is not stopped (`npm pkg set dependencies.…` on the command line is flagged).

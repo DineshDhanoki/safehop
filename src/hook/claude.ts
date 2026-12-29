@@ -1,12 +1,11 @@
 import { checkSpec, type CheckDeps } from "../fixsafety/check.js";
 import { clean } from "../fixsafety/signals.js";
 import { label } from "../report/format.js";
-import { parseInstallCommand } from "./parse.js";
+import { parseCommand, type ParsedCommand } from "./command.js";
+import type { Shell } from "./shell/types.js";
 
-export { parseInstallCommand } from "./parse.js";
-
-/** Tools whose input.command is a shell command line. */
-const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+/** Tools whose input.command is a shell command line, and the shell that reads it. */
+const SHELL_TOOLS: Record<string, Shell> = { Bash: "bash", PowerShell: "powershell" };
 /** Well under Claude Code's 60s hook timeout: a hook that times out lets the command run. */
 export const HOOK_DEADLINE_MS = 25_000;
 /** Same limit as the MCP check_install_plan tool. */
@@ -19,6 +18,8 @@ export interface HookResult {
 }
 export interface HookOptions {
   deadlineMs?: number;
+  /** The PowerShell executable used to parse PowerShell tool commands. */
+  powershellExe?: string;
 }
 
 function output(decision: Decision, reason: string): string {
@@ -42,33 +43,46 @@ export function hookFailure(err: unknown): HookResult {
  */
 export async function runClaudeHook(stdin: string, deps: CheckDeps, opts: HookOptions = {}): Promise<HookResult> {
   try {
-    return await decide(stdin, deps, opts.deadlineMs ?? HOOK_DEADLINE_MS);
+    return await decide(stdin, deps, opts.deadlineMs ?? HOOK_DEADLINE_MS, opts.powershellExe);
   } catch (err) {
     return hookFailure(err);
   }
 }
 
-async function decide(stdin: string, deps: CheckDeps, deadlineMs: number): Promise<HookResult> {
+async function decide(stdin: string, deps: CheckDeps, deadlineMs: number, powershellExe?: string): Promise<HookResult> {
   let command: unknown;
+  let shell: Shell | undefined;
   try {
     const input = JSON.parse(stdin) as { tool_name?: unknown; tool_input?: { command?: unknown } };
-    if (typeof input.tool_name !== "string" || !SHELL_TOOLS.has(input.tool_name)) return { stdout: "", exitCode: 0 };
+    if (typeof input.tool_name !== "string" || !Object.hasOwn(SHELL_TOOLS, input.tool_name)) return { stdout: "", exitCode: 0 };
+    shell = SHELL_TOOLS[input.tool_name];
     command = input.tool_input?.command;
   } catch {
     return ask("could not read the hook input, so it could not check this command.");
   }
-  if (typeof command !== "string") return { stdout: "", exitCode: 0 };
-  const { specs, concerns } = parseInstallCommand(command);
+  if (typeof command !== "string" || !shell) return { stdout: "", exitCode: 0 };
+
+  // Parsing and checking share one deadline, so a slow parser still ends in an ask.
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), deadlineMs);
+  });
+  try {
+    const parsed = await Promise.race([parseCommand(command, shell, powershellExe ? { powershellExe } : {}), deadline]);
+    if (parsed === "timeout") return ask(`timed out after ${deadlineMs / 1000}s reading this command`);
+    return await check(parsed, deps, deadlineMs, deadline);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function check({ specs, concerns }: ParsedCommand, deps: CheckDeps, deadlineMs: number, deadline: Promise<"timeout">): Promise<HookResult> {
   if (specs.length === 0 && concerns.length === 0) return { stdout: "", exitCode: 0 };
   if (specs.length > MAX_HOOK_SPECS) {
     return ask([`this command names too many packages to check (${specs.length}, limit ${MAX_HOOK_SPECS})`, ...concerns].join("\n"));
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), deadlineMs);
-  });
-  const results = await Promise.race([Promise.all(specs.map((s) => checkSpec(s, deps))), deadline]).finally(() => clearTimeout(timer));
+  const results = await Promise.race([Promise.all(specs.map((s) => checkSpec(s, deps))), deadline]);
   if (results === "timeout") {
     return ask([`timed out after ${deadlineMs / 1000}s checking ${names(specs)}`, ...concerns].join("\n"));
   }
