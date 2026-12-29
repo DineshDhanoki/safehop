@@ -1,6 +1,6 @@
 # Safehop week 3: `safehop scan` and ranking (design)
 
-Status: draft for approval, 2026-12-29
+Status: approved by the user, 2026-12-29
 Parent spec: [2026-12-28-safehop-design.md](2026-12-28-safehop-design.md), week 3 of the build order.
 
 ## Intent
