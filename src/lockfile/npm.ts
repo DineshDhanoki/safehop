@@ -1,3 +1,4 @@
+import { clean } from "../fixsafety/signals.js";
 import { addSkip, dedupe, isScannable, LockfileError, stripBom, type InstalledPackage, type LockfileResult, type SkippedPackage } from "./types.js";
 
 interface NpmEntry {
@@ -56,7 +57,7 @@ export function parseNpmLock(text: string, file: string): LockfileResult {
     if (data.lockfileVersion === 1 || data.lockfileVersion === undefined) {
       throw new LockfileError(`${file} lockfileVersion 1 is not supported: run npm install with npm 7 or newer to upgrade it`);
     }
-    throw new LockfileError(`${file} lockfileVersion ${String(data.lockfileVersion)} is not supported`);
+    throw new LockfileError(`${file} lockfileVersion ${clean(String(data.lockfileVersion))} is not supported`);
   }
   if (typeof data.packages !== "object" || data.packages === null) throw new LockfileError(`${file} has no "packages" section`);
   const entries = data.packages as Record<string, NpmEntry>;

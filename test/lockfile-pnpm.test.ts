@@ -168,3 +168,16 @@ snapshots:
     expect(() => parsePnpmLock("lockfileVersion: '9.0'\nimporters: [\n", "pnpm-lock.yaml")).toThrow(/not valid YAML/);
   });
 });
+
+describe("final review fixes", () => {
+  it("strips terminal escapes from a hostile lockfileVersion in the error", () => {
+    let message = "";
+    try {
+      parsePnpmLock('lockfileVersion: "\\e]0;pwned\\a\\e[2J"\n', "pnpm-lock.yaml");
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/is not supported/);
+    expect(message).not.toMatch(/[\u0000-\u001f\u007f]/);
+  });
+});

@@ -1,4 +1,5 @@
 import { parseAllDocuments } from "yaml";
+import { clean } from "../fixsafety/signals.js";
 import { addSkip, dedupe, isScannable, LockfileError, stripBom, type InstalledPackage, type LockfileResult, type SkippedPackage } from "./types.js";
 
 type DepMap = Record<string, string | { version?: string }>;
@@ -54,7 +55,7 @@ export function parsePnpmLock(text: string, file: string): LockfileResult {
 
   const v = String(doc.lockfileVersion ?? "");
   const v6 = /^6\./.test(v);
-  if (!v6 && !/^9\./.test(v)) throw new LockfileError(`${file} lockfileVersion ${v || "(missing)"} is not supported`);
+  if (!v6 && !/^9\./.test(v)) throw new LockfileError(`${file} lockfileVersion ${clean(v) || "(missing)"} is not supported`);
 
   const nodes = (v6 ? doc.packages : doc.snapshots) ?? {};
   const packages = doc.packages ?? {};

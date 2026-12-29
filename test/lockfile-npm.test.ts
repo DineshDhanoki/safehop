@@ -164,3 +164,17 @@ describe("parseNpmLock", () => {
     expect(pkg(r, "p2@1.0.0")?.depth).toBe(2);
   });
 });
+
+describe("final review fixes", () => {
+  it("strips terminal escapes from a hostile lockfileVersion in the error", () => {
+    const text = JSON.stringify({ lockfileVersion: "\u001b]0;pwned\u0007\u001b[2J", packages: {} });
+    let message = "";
+    try {
+      parseNpmLock(text, "package-lock.json");
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/is not supported/);
+    expect(message).not.toMatch(/[\u0000-\u001f\u007f]/);
+  });
+});
