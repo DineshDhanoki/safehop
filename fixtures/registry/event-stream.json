@@ -4,6 +4,72 @@
     "latest": "4.0.1"
   },
   "versions": {
+    "3.3.1": {
+      "name": "event-stream",
+      "version": "3.3.1",
+      "scripts": {
+        "prepublish": "npm ls && npm test",
+        "test": "asynct test/",
+        "test_tap": "set -e; for t in test/*.js; do node $t; done"
+      },
+      "dependencies": {
+        "through": "~2.3.1",
+        "duplexer": "~0.1.1",
+        "from": "~0",
+        "map-stream": "~0.1.0",
+        "pause-stream": "0.0.11",
+        "split": "0.3",
+        "stream-combiner": "~0.0.4"
+      },
+      "_npmUser": {
+        "name": "dominictarr"
+      },
+      "dist": {}
+    },
+    "3.3.2": {
+      "name": "event-stream",
+      "version": "3.3.2",
+      "scripts": {
+        "prepublish": "npm ls && npm test",
+        "test": "asynct test/",
+        "test_tap": "set -e; for t in test/*.js; do node $t; done"
+      },
+      "dependencies": {
+        "through": "~2.3.1",
+        "duplexer": "~0.1.1",
+        "from": "~0",
+        "map-stream": "~0.1.0",
+        "pause-stream": "0.0.11",
+        "split": "0.3",
+        "stream-combiner": "~0.0.4"
+      },
+      "_npmUser": {
+        "name": "dominictarr"
+      },
+      "dist": {}
+    },
+    "3.3.3": {
+      "name": "event-stream",
+      "version": "3.3.3",
+      "scripts": {
+        "prepublish": "npm ls && npm test",
+        "test": "asynct test/",
+        "test_tap": "set -e; for t in test/*.js; do node $t; done"
+      },
+      "dependencies": {
+        "through": "~2.3.1",
+        "duplexer": "~0.1.1",
+        "from": "~0",
+        "map-stream": "~0.1.0",
+        "pause-stream": "0.0.11",
+        "split": "0.3",
+        "stream-combiner": "~0.0.4"
+      },
+      "_npmUser": {
+        "name": "dominictarr"
+      },
+      "dist": {}
+    },
     "3.3.4": {
       "name": "event-stream",
       "version": "3.3.4",
@@ -48,6 +114,30 @@
       },
       "dist": {
         "unpackedSize": 45567
+      }
+    },
+    "4.0.0": {
+      "name": "event-stream",
+      "version": "4.0.0",
+      "scripts": {
+        "prepublish": "npm ls && npm test",
+        "test": "asynct test/",
+        "test_tap": "set -e; for t in test/*.js; do node $t; done"
+      },
+      "dependencies": {
+        "duplexer": "^0.1.1",
+        "from": "^0.1.7",
+        "map-stream": "0.0.7",
+        "pause-stream": "^0.0.11",
+        "split": "^1.0.1",
+        "stream-combiner": "^0.2.2",
+        "through": "^2.3.8"
+      },
+      "_npmUser": {
+        "name": "right9ctrl"
+      },
+      "dist": {
+        "unpackedSize": 46854
       }
     },
     "3.3.6": {

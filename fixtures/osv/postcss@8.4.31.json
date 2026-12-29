@@ -1,0 +1,20 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-6g55-p6wh-862q",
+      "summary": "PostCSS: Arbitrary file read and information disclosure via attacker-controlled sourceMappingURL in CSS comments"
+    },
+    {
+      "id": "GHSA-fxqj-rqcc-2cmp",
+      "summary": "PostCSS: incomplete fix of GHSA-6g55-p6wh-862q — attacker-controlled sourceMappingURL reads arbitrary .map files when `from` is unset"
+    },
+    {
+      "id": "GHSA-qx2v-qp2m-jg93",
+      "summary": "PostCSS has XSS via Unescaped </style> in its CSS Stringify Output"
+    },
+    {
+      "id": "GHSA-r28c-9q8g-f849",
+      "summary": "PostCSS: Path Traversal in Previous Source Map Auto-Loading (sourceMappingURL) leads to Arbitrary .map File Disclosure"
+    }
+  ]
+}

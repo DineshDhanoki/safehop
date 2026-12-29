@@ -43,6 +43,57 @@ Pass a bare name (`left-pad`) and Safehop checks every version npm could pick fo
 `--json` prints machine-readable results. Use `--strict` in CI: git, URL and file specs can't be
 looked up, so they are `warn`, and only `--strict` turns a warn into a failing exit code.
 
+#### Scan a project
+
+```sh
+npx safehop scan [dir] [--lockfile <path>] [--json] [--all] [--strict]
+```
+
+Reads `package-lock.json`, `npm-shrinkwrap.json` or `pnpm-lock.yaml` (no install, no `node_modules`),
+finds every known advisory, and shows the 3 that matter, plus every malware or actively exploited one.
+For each fix it suggests, it runs the same checks as `safehop check`, because the fix version itself can
+be a trap.
+
+```
+safehop scan: examples/vulnerable-app/package-lock.json, 65 packages, 55 advisories, 3 that matter
+
+1  MALWARE   flatmap-stream@0.1.1  via event-stream  remove it
+   2 more advisories
+2  KEV       next@15.2.2           direct            fix 15.5.29  fix-check OK
+   EPSS 99%, 39 more advisories
+3  HIGH      lodash@4.17.20        direct            fix 4.18.0  fix-check WARN
+   EPSS 21%, 3 more advisories, fix-check: known vulnerabilities: GHSA-f23m-r3pf-42rh
+
++ 4 more: run with --all
+```
+
+(Real data, recorded. Replay it from a clone with
+`SAFEHOP_FIXTURES=fixtures SAFEHOP_NOW=2026-12-28T12:00:00Z npm run dev -- scan examples/vulnerable-app --lockfile examples/vulnerable-app/package-lock.json`.)
+
+How findings are ranked: **malware** (OSV `MAL-…`) first, then **KEV** (on CISA's Known Exploited
+Vulnerabilities list), then **EPSS** of 10% or more (the chance of exploitation in the next 30 days), then
+the rest by severity. A dev-only package, or one 3 or more levels deep, ranks lower; malware and KEV
+never do.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | no malware or KEV finding |
+| 1 | at least one malware or KEV finding (or any finding, with `--strict`) |
+| 2 | could not scan: no or ambiguous lockfile, unsupported format, or OSV unreachable |
+
+**What `scan` sends, and where.** The names and versions of the project's public-registry dependencies
+go to api.osv.dev, the CVE ids it found go to api.first.org, and the KEV list is downloaded from
+cisa.gov. Packages from a private registry (npm lockfiles) and local or git packages are not sent.
+pnpm lockfiles don't record the registry, so every registry package in them is sent. Answers are cached
+(OSV records by advisory version, KEV and EPSS for 24 hours) in `%LOCALAPPDATA%\safehop\cache` on
+Windows and `$XDG_CACHE_HOME/safehop` or `~/.cache/safehop` elsewhere; set `SAFEHOP_CACHE_DIR` to
+change it. If KEV or EPSS can't be reached, the last cached copy is used, or ranking runs without it,
+and the output says so.
+
+Speed: a 1,270-package lockfile took 6.7 s cold and 4.1 s with a warm cache.
+
+EPSS scores from [FIRST.org](https://www.first.org/epss). KEV data from CISA (CC0).
+
 ### 2. Claude Code hook (recommended for agents)
 
 The hook runs before every shell command Claude Code executes. When the command installs npm packages
@@ -97,6 +148,8 @@ Tools:
 - `check_package` with `name` and optional `version`
 - `check_install_plan` with `packages`, a list of up to 50 specs
 
+- `scan_project` with `path`, a project directory: the same result as `safehop scan --json`
+
 The agent is told not to install on block, and to ask you on warn or unknown. MCP depends on the agent
 choosing to call the tool, so for Claude Code use the hook as well.
 
@@ -130,8 +183,11 @@ earlier, so its malicious 3.3.6 shows a `new-dependency` warning rather than a b
 
 Safehop is honest about what it does not do:
 
-- **No function-level reachability yet.** npm advisories rarely name the vulnerable function, so Safehop
-  doesn't claim to know whether vulnerable code is called.
+- **No reachability yet.** `scan` doesn't know whether your production code imports a vulnerable
+  package (import-level reachability is next). npm advisories rarely name the vulnerable function, so
+  Safehop doesn't claim to know whether vulnerable code is called.
+- **`scan` reads npm and pnpm lockfiles only.** yarn and bun lockfiles, and npm v1 lockfiles (npm 6),
+  give a clear error. Without a lockfile there is nothing to scan.
 - **The incident fixtures are reconstructions.** npm removed the malicious event-stream 3.3.6 and
   ua-parser-js 0.7.29, so the test data for them is rebuilt from public incident reports. See
   [fixtures/README.md](fixtures/README.md).
@@ -166,8 +222,7 @@ Safehop is honest about what it does not do:
 
 ## Roadmap
 
-`safehop scan` (rank a project's vulnerabilities, npm and pnpm lockfiles), import-level reachability,
-SARIF output and a GitHub Action.
+Import-level reachability for `scan`, SARIF output and a GitHub Action. Then yarn and bun lockfiles.
 
 ## Contributing and security
 

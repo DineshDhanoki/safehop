@@ -1,0 +1,16 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "summary": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591"
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "summary": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545"
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "summary": "sharp : Vulnerability in librsvg dependency CVE-2026-96889"
+    }
+  ]
+}

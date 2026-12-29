@@ -4,6 +4,32 @@
     "latest": "4.18.1"
   },
   "versions": {
+    "4.17.18": {
+      "name": "lodash",
+      "version": "4.17.18",
+      "scripts": {
+        "test": "echo \"See https://travis-ci.org/lodash-archive/lodash-cli for testing details.\""
+      },
+      "_npmUser": {
+        "name": "mathias"
+      },
+      "dist": {
+        "unpackedSize": 1273063
+      }
+    },
+    "4.17.19": {
+      "name": "lodash",
+      "version": "4.17.19",
+      "scripts": {
+        "test": "echo \"See https://travis-ci.org/lodash-archive/lodash-cli for testing details.\""
+      },
+      "_npmUser": {
+        "name": "mathias"
+      },
+      "dist": {
+        "unpackedSize": 1401746
+      }
+    },
     "4.17.20": {
       "name": "lodash",
       "version": "4.17.20",

@@ -26,3 +26,6 @@ jobs:
       # Dogfood: Safehop checks the exact dependency versions it ships with, against the live registry.
       - name: safehop check own dependencies
         run: node dist/bin.js check $(node -p "Object.entries(require('./package.json').dependencies).map(([n, v]) => n + '@' + v).join(' ')") --strict
+      # Dogfood: Safehop scans its own lockfile against live OSV, KEV and EPSS. Fails on malware or KEV.
+      - name: safehop scan own lockfile
+        run: node dist/bin.js scan .
