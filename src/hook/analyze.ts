@@ -64,22 +64,38 @@ const INTERPRETERS = new Set([
   "node", "python", "python3", "perl", "ruby", "deno", "bun", "php", "lua", "busybox", "source", ".",
 ]);
 /** Prefixes that pass a pipe through to the command after them. */
-const PASS_THROUGH = new Set(["sudo", "doas", "env", "command", "exec", "nohup", "nice", "time", "stdbuf", "timeout"]);
+const PASS_THROUGH = new Set(["sudo", "doas", "env", "command", "builtin", "exec", "nohup", "nice", "time", "stdbuf", "timeout"]);
+/** Interpreters whose first argument is a script to run: a substitution there is code Safehop cannot see. */
+const SCRIPT_RUNNERS = new Set(["source", "."]);
+/** Expressions that turn text into code or start a process (PowerShell and .NET). */
+const CODE_API = /scriptblock\]?::create|::start\s*\(|invokescript|invokecommand|newscriptblock|addscript|\.invoke\s*\(|invoke-command|start-process|invoke-expression|\biex\b/i;
 /** Shells whose `-c` code and stdin scripts are read as bash. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const POWERSHELLS = new Set(["pwsh", "powershell"]);
 
-/** Flags whose value is the next token, for every package manager. */
-const VALUE_FLAGS = new Set([
-  "--prefix", "--cache", "--tag", "--omit", "--include", "--loglevel", "--install-strategy", "--before",
-  "--cwd", "--dir", "--filter", "--workspace-dir", "--config", "--network-timeout",
-  "--modules-folder", "--reporter", "--store-dir", "--virtual-store-dir", "--lockfile-dir",
-]);
-/** Short flags mean different things per manager: pnpm -w is the boolean --workspace-root, yarn -C is --caret. */
+/**
+ * Flags whose value is the next token, per package manager. Only flags the manager really defines with a
+ * value: a flag listed for the wrong manager would swallow a package name. Short flags differ too: pnpm -w
+ * is the boolean --workspace-root, yarn -C is --caret.
+ */
+const NPM_VALUE_FLAGS = ["--prefix", "--cache", "--tag", "--omit", "--include", "--loglevel", "--install-strategy", "--before", "--location", "-w", "--workspace", "-C"];
+const PNPM_VALUE_FLAGS = ["--dir", "-C", "--filter", "-F", "--store-dir", "--virtual-store-dir", "--lockfile-dir", "--modules-dir", "--reporter", "--loglevel", "--cache-dir", "--workspace-dir"];
+const YARN_VALUE_FLAGS = ["--cwd", "--modules-folder", "--network-timeout", "--network-concurrency", "--cache-folder", "--global-folder", "--link-folder", "--mutex"];
+const BUN_VALUE_FLAGS = ["--cwd", "--cache-dir", "--backend", "--omit", "--filter"];
 const PM_VALUE_FLAGS: Record<string, Set<string>> = {
-  npm: new Set(["-w", "--workspace", "-C"]),
-  pnpm: new Set(["-C", "-F"]),
+  npm: new Set(NPM_VALUE_FLAGS),
+  npx: new Set(NPM_VALUE_FLAGS),
+  pnpm: new Set(PNPM_VALUE_FLAGS),
+  pnpx: new Set(PNPM_VALUE_FLAGS),
+  yarn: new Set(YARN_VALUE_FLAGS),
+  bun: new Set(BUN_VALUE_FLAGS),
+  bunx: new Set(BUN_VALUE_FLAGS),
 };
+/** Flags that load another config file, which can redirect installs. */
+const CONFIG_FLAGS = new Set(["--userconfig", "--globalconfig", "--use-yarnrc", "--npmrc", "--config"]);
+/** npm settings (as npm_config_* variables or `npm config set`) that cannot change what gets installed or run. */
+const SAFE_NPM_SETTINGS = /^(loglevel|progress|fund|audit|yes|color|update[-_]notifier|prefer[-_]offline|prefer[-_]online|offline|cache|ignore[-_]scripts|save|save[-_]exact|save[-_]prefix|legacy[-_]peer[-_]deps|strict[-_]peer[-_]deps|engine[-_]strict|fetch[-_]retries|fetch[-_]timeout|maxsockets|unicode|jobs|init[-_]author[-_]name|init[-_]license|sign[-_]git[-_]tag|git[-_]tag[-_]version|package[-_]lock|fund)$/i;
+const NPM_CONFIG_VAR = /(?:^|:)npm_config_(.+)$/i;
 const PM_BOOLEAN_FLAGS: Record<string, Set<string>> = { yarn: new Set(["-C"]) };
 const BOOLEAN_FLAGS = new Set([
   "--save", "--save-dev", "--save-exact", "--save-optional", "--save-peer", "--save-prod", "--save-bundle",
@@ -141,10 +157,17 @@ export async function analyzeScript(
 
 /** The interpreter a pipeline stage or heredoc feeds: its first word after assignments, flags and pass-through prefixes. */
 function interpreter(c: SimpleCommand): string | undefined {
-  for (const w of c.words) {
+  let passed = false;
+  for (const [i, w] of c.words.entries()) {
     const v = lit(w);
     if (v === undefined) return undefined;
+    if (PASS_THROUGH.has(tool(v))) passed = true;
     if (ASSIGNMENT.test(v) || v.startsWith("-") || /^\d+$/.test(v) || PASS_THROUGH.has(tool(v))) continue;
+    // A prefix's options can take values (`sudo -u root bash`), so any interpreter word after it counts.
+    if (passed) {
+      const found = c.words.slice(i).map(lit).find((x) => x !== undefined && INTERPRETERS.has(tool(x)));
+      if (found !== undefined) return tool(found);
+    }
     return tool(v);
   }
   return undefined;
@@ -158,8 +181,15 @@ function pipelineConcerns(pipeline: SimpleCommand[], out: Out): void {
     if (mentioned && head !== undefined && INTERPRETERS.has(head)) {
       out.concerns.push(`pipes text that mentions a package manager into ${clean(head)}, a shell or interpreter`);
     }
+    // xargs turns piped text into a command's arguments, or into the command itself.
+    if (mentioned && i > 0 && c.words.some((w) => tool(lit(w) ?? "") === "xargs")) {
+      out.concerns.push("pipes text that mentions a package manager into xargs, which can run it as a command");
+    }
     const stage = [...c.words.map(text), ...c.redirects.flatMap((r) => (r.body ? [text(r.body)] : []))].join(" ");
     if (mentionsPm(stage)) mentioned = true;
+    // Text written into `>(sh)` reaches that command as its input, just like a pipe.
+    const outputSubst = [...c.words, ...c.redirects.flatMap((r) => (r.target ? [r.target] : []))].some((w) => w.kind === "dynamic" && w.text.startsWith(">("));
+    if (mentioned && outputSubst) out.concerns.push("writes text that mentions a package manager into a process substitution, which can run it");
   }
 }
 
@@ -172,6 +202,7 @@ function analyzeCommand(c: SimpleCommand, shell: Shell, out: Out): void {
   }
   configVarConcern(texts, out);
   heredocs(c, out);
+  codeConcerns(c, out);
   const head = c.words[0];
   if (c.expression || head === undefined) return;
   // Rule 1: a program named by a variable could be anything, a package manager included.
@@ -197,8 +228,58 @@ function analyzeCommand(c: SimpleCommand, shell: Shell, out: Out): void {
   parseSegment(tokens, out, false);
 }
 
+/**
+ * Dynamic text Safehop cannot follow: code-creating expressions, substitutions fed to an interpreter, and
+ * expansions or attached parameter values that mention a package manager.
+ */
+function codeConcerns(c: SimpleCommand, out: Out): void {
+  const dyn = [...c.words, ...c.assigns.map((a) => a.value)].filter((w): w is Extract<Word, { kind: "dynamic" }> => w.kind === "dynamic");
+  const api = dyn.find((w) => CODE_API.test(w.text));
+  if (api) out.concerns.push(`"${clean(api.text)}" can run code Safehop cannot see`);
+  const first = tool(lit(c.words[0]) ?? "");
+  const textOnly = TEXT_ONLY.has(first) || (first === "git" && GIT_TEXT_ONLY.has(lit(c.words[1]) ?? ""));
+  // A whole-word command substitution is parsed and checked on its own; any other expansion is opaque.
+  const mention = dyn.find((w) => !/^(\$\([\s\S]*\)|`[\s\S]*`)$/.test(w.text) && mentionsPm(w.text.replace(/`/g, "")));
+  if (mention && !textOnly) out.concerns.push(`"${clean(mention.text)}" mentions a package manager inside an expansion Safehop cannot read`);
+  const head = interpreter(c);
+  if (head === undefined || !INTERPRETERS.has(head)) return;
+  const input = c.redirects.find((r) => /^<[>&]?$/.test(r.op) && r.target?.kind === "dynamic");
+  if (input) out.concerns.push(`feeds ${clean(head)} input Safehop cannot read (${clean(text(input.target as Word))})`);
+  if (SCRIPT_RUNNERS.has(head) || SHELLS.has(head) || POWERSHELLS.has(head) || head === "fish") {
+    const script = c.words.find((w, i) => i > 0 && w.kind === "dynamic" && /^[<>]\(/.test(w.text));
+    if (script) out.concerns.push(`runs ${clean(head)} on a process substitution, code Safehop cannot see (${clean(text(script))})`);
+    if (SCRIPT_RUNNERS.has(head) && !script) {
+      const d = c.words.find((w) => w.kind === "dynamic");
+      if (d) out.concerns.push(variable(text(d)));
+    }
+  }
+  if (!SHELLS.has(head) && !POWERSHELLS.has(head) && !SCRIPT_RUNNERS.has(head)) {
+    const script = c.words.find((w, i) => i > 0 && w.kind === "dynamic" && /^<\(/.test(w.text) && mentionsPm(w.text));
+    if (script) out.concerns.push(`runs ${clean(head)} on a process substitution that mentions a package manager`);
+  }
+}
+
+/** npm reads any npm_config_* variable as a setting: package and call change what npm exec runs. */
+function npmConfigConcern(name: string, value: Word, out: Out): void {
+  const m = NPM_CONFIG_VAR.exec(name);
+  if (!m) return;
+  const key = (m[1] ?? "").toLowerCase();
+  if (key === "package" || key === "p") {
+    if (value.kind === "literal") addSpecs(out, value.value.split(/[\s,]+/).filter(Boolean));
+    else out.concerns.push(`sets ${clean(name)} to a value only known at run time, which npm exec would install`);
+  } else if (key === "call") {
+    if (value.kind === "literal") {
+      out.nested.push({ code: value.value, shell: "bash" });
+      out.concerns.push(`sets ${clean(name)}, a shell command npm exec runs`);
+    } else out.concerns.push(`sets ${clean(name)} to a command only known at run time, which npm exec runs`);
+  } else if (!SAFE_NPM_SETTINGS.test(key) && !/registry|userconfig|globalconfig/i.test(key)) {
+    out.concerns.push(`sets ${clean(name)}, an npm setting Safehop does not check`);
+  }
+}
+
 /** Rule 3: an assignment that could name a package manager or point installs at another registry. */
 function assignConcern(a: Assign, out: Out): void {
+  npmConfigConcern(a.name, a.value, out);
   if (a.value.kind === "literal") {
     if (mentionsPm(a.value.value)) out.concerns.push(`assigns ${clean(a.name)} a value that names a package manager, which a later command could run`);
     envConcern(`${a.name}=${a.value.value}`, out);
@@ -243,21 +324,35 @@ function embedded(c: SimpleCommand, shell: Shell, out: Out): Set<number> {
     out.nested.push({ code, shell: sh });
     if (viaXargs(i) && mentionsPm(code)) out.concerns.push(`${clean(tool(lit(w[i]) ?? ""))} is fed by xargs, so Safehop cannot see the packages it reads from stdin`);
   };
-  if (shell === "bash" && (first === "trap" || first === "alias")) {
-    for (let k = 1; k < w.length; k++) {
+  // `builtin alias`, `command -p trap`: skip those prefixes and their flags first.
+  let s = 0;
+  while (s < w.length && (lit(w[s]) === "builtin" || lit(w[s]) === "command")) {
+    s++;
+    while (lit(w[s])?.startsWith("-")) s++;
+  }
+  const prog = tool(lit(w[s]) ?? "");
+  if (shell === "bash" && (prog === "trap" || prog === "alias")) {
+    for (let k = s + 1; k < w.length; k++) {
       const x = w[k] as Word;
       const v = lit(x);
       if (v === undefined) {
-        out.concerns.push(unseenCode(`a ${first}`, x.kind === "dynamic" ? x.text : ""));
+        out.concerns.push(unseenCode(`a ${prog}`, x.kind === "dynamic" ? x.text : ""));
         return skip;
       }
-      if (first === "trap" && (v === "--" || /^-[lp]$/.test(v))) continue;
-      if (first === "alias" && !v.includes("=")) continue;
-      out.nested.push({ code: first === "alias" ? v.slice(v.indexOf("=") + 1) : v, shell: "bash" });
+      if (prog === "trap" && (v === "--" || /^-[lp]$/.test(v))) continue;
+      if (prog === "alias" && !v.includes("=")) continue;
+      if (prog === "alias") out.concerns.push(`defines the alias ${clean(v.slice(0, v.indexOf("=")))}, so Safehop cannot see what later commands run`);
+      out.nested.push({ code: prog === "alias" ? v.slice(v.indexOf("=") + 1) : v, shell: "bash" });
       skip.add(k);
-      if (first === "trap") return skip;
+      if (prog === "trap") return skip;
     }
     return skip;
+  }
+  // xargs hands its input to the command after it: a shell, eval or wrapper can turn that into any command.
+  const xi = w.findIndex((x) => tool(lit(x) ?? "") === "xargs");
+  if (xi >= 0) {
+    const runner = w.slice(xi + 1).map((x) => tool(lit(x) ?? "")).find((t) => WRAPPERS.has(t) || PASS_THROUGH.has(t) || INTERPRETERS.has(t) || t === "eval");
+    if (runner) out.concerns.push(`xargs hands its input to ${clean(runner)}, which can run it as a command`);
   }
   for (let i = 0; i < w.length; i++) {
     const v = lit(w[i]);
@@ -274,8 +369,12 @@ function embedded(c: SimpleCommand, shell: Shell, out: Out): Set<number> {
           k++;
           break;
         }
-        if (/^[-+][oO]$/.test(o) || /^--(rcfile|init-file)$/.test(o)) k++;
-        else if (/^-[^-]/.test(o)) hasC ||= o.includes("c");
+        if (/^--(rcfile|init-file)$/.test(o)) k++;
+        else if (/^[-+][^-]/.test(o)) {
+          // Each o or O in a cluster (`-euo pipefail`) takes the next word as its value.
+          k += (o.match(/[oO]/g) ?? []).length;
+          if (o.startsWith("-")) hasC ||= o.includes("c");
+        }
         else if (!o.startsWith("--") && !o.startsWith("+")) break;
       }
       if (!hasC || w[k] === undefined) return skip;
@@ -383,6 +482,7 @@ function envConcern(assignment: string, out: Out): void {
   const eq = assignment.indexOf("=");
   const key = assignment.slice(0, eq);
   const value = assignment.slice(eq + 1);
+  npmConfigConcern(key, { kind: "literal", value }, out);
   if (!CONFIG_VAR.test(key)) return;
   if (/registry/i.test(key) && official(value)) return;
   out.concerns.push(`${clean(key)} points the install at "${clean(value)}", not ${OFFICIAL_REGISTRY}`);
@@ -400,7 +500,7 @@ function flagStep(pm: string, tokens: string[], i: number, out: Out, beforeSub: 
   if (t === "--") return { consumed: 1 };
   const eq = t.indexOf("=");
   const flag = eq > 0 ? t.slice(0, eq) : t;
-  if (flag === "--registry" || /^--@[^:]+:registry$/.test(flag) || flag === "--userconfig" || flag === "--globalconfig") {
+  if (flag === "--registry" || /^--@[^:]+:registry$/.test(flag) || CONFIG_FLAGS.has(flag)) {
     const value = eq > 0 ? t.slice(eq + 1) : (next ?? "");
     if (!(flag === "--registry" || flag.endsWith(":registry")) || !official(value)) {
       out.concerns.push(`${clean(flag)} points the install at "${clean(value)}", not ${OFFICIAL_REGISTRY}`);
@@ -414,7 +514,7 @@ function flagStep(pm: string, tokens: string[], i: number, out: Out, beforeSub: 
     if (code !== undefined) out.nested.push({ code, shell: "bash" });
     return { consumed: eq > 0 || next === undefined ? 1 : 2 };
   }
-  const takesValue = VALUE_FLAGS.has(flag) || PM_VALUE_FLAGS[pm]?.has(flag) === true;
+  const takesValue = PM_VALUE_FLAGS[pm]?.has(flag) === true;
   const known = takesValue || BOOLEAN_FLAGS.has(flag) || PM_BOOLEAN_FLAGS[pm]?.has(flag) === true || flag.startsWith("--no-") || SHORT_BOOLEANS.test(flag);
   if (eq > 0) {
     if (!known) out.concerns.push(`unrecognised flag ${clean(flag)}`);
@@ -464,6 +564,11 @@ function parsePm(pm: string, rest: string[], out: Out, viaXargs: boolean): void 
     const setArgs = sub === "set" ? ["set", ...args] : args;
     if (setArgs.includes("set") && setArgs.some((t) => /registry|userconfig|globalconfig/i.test(t))) {
       out.concerns.push(`${pm} config changes the package registry settings`);
+    } else if (pm === "npm" && setArgs.includes("set")) {
+      // `npm config set key value` or `key=value`: the same settings as npm_config_* variables.
+      const kv = setArgs.slice(setArgs.indexOf("set") + 1).filter((t) => !t.startsWith("-"));
+      const [key = "", inline] = (kv[0] ?? "").split("=", 2);
+      npmConfigConcern(`npm_config_${key.replace(/-/g, "_")}`, { kind: "literal", value: inline ?? kv[1] ?? "" }, out);
     }
     return;
   }
