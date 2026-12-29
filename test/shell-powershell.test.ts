@@ -11,7 +11,7 @@ const cmds = async (c: string) =>
     .filter((s) => s.words.length > 0 && !s.expression)
     .map((s) => (s.invocation ? `${s.invocation} ` : "") + s.words.map((w) => (w.kind === "literal" ? w.value : `<${w.text}>`)).join(" "));
 
-describe.skipIf(!findPowerShell()).concurrent("parsePowerShell with PowerShell", () => {
+describe.skipIf(!findPowerShell())("parsePowerShell with PowerShell", () => {
   it.each([
     ["npm i left-pad; & $env:PM i evil", ["npm i left-pad", "& <$env:PM> i evil"]],
     ["Write-Output foo``\nnpm `\ni evil", ["Write-Output foo`", "npm i evil"]],
@@ -101,7 +101,7 @@ describe("parsePowerShell, review fixes", () => {
   });
 });
 
-describe.skipIf(!findPowerShell()).concurrent("parsePowerShell, review fixes, with PowerShell", () => {
+describe.skipIf(!findPowerShell())("parsePowerShell, review fixes, with PowerShell", () => {
   const commands = async (c: string) => (await parsePowerShell(c)).pipelines.flat();
 
   it("keeps redirects on an assigned expression", async () => {
