@@ -1,6 +1,6 @@
 # Safehop week 4: reachability, SARIF and a GitHub Action
 
-Status: draft for approval, 2026-12-30
+Status: approved by the user, 2026-12-30
 Plan: plan v2, week 4 ("import reachability, SARIF, GitHub Action"). Proof: "Action shows results on a sample repo".
 Builds on: `docs/superpowers/specs/2026-12-29-safehop-scan-and-rank-design.md` (week 3, merged).
 
