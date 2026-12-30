@@ -54,9 +54,12 @@ export const MAX_LOCKFILE_BYTES = 50 * 1024 * 1024;
 
 const NPM_NAME = /^(?:@[A-Za-z0-9\-*~][A-Za-z0-9\-*._~]*\/)?[A-Za-z0-9\-~][A-Za-z0-9\-._~]*$/;
 
+/** A syntactically valid npm package name. */
+export const isNpmName = (name: string) => name.length <= 214 && NPM_NAME.test(name);
+
 /** Only names and versions that are safe to send to OSV and show in a terminal. */
 export function isScannable(name: string, version: string): boolean {
-  return name.length <= 214 && NPM_NAME.test(name) && semver.valid(version) !== null;
+  return isNpmName(name) && semver.valid(version) !== null;
 }
 
 export const stripBom = (text: string) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
