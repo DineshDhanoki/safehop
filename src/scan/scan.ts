@@ -50,13 +50,26 @@ export async function scanProject(dir: string, deps: ScanDeps, opts: { lockfile?
 
   const findings: ScanResult["findings"] = buildFindings(pkgs, perPackage, kev ?? new Set(), epss ?? new Map(), opts.all);
   const toCheck = findings.filter((f) => f.shown && f.fix !== null);
-  const workers = Array.from({ length: Math.min(FIX_CHECK_CONCURRENCY, toCheck.length) }, async () => {
-    for (let f = toCheck.shift(); f; f = toCheck.shift()) {
+  const byFix = new Map<string, ScanResult["findings"]>();
+  for (const f of toCheck) {
+    const spec = `${f.name}@${f.fix}`;
+    const group = byFix.get(spec);
+    if (group) group.push(f);
+    else byFix.set(spec, [f]);
+  }
+  const uniqueFixes = [...byFix.entries()];
+  const workers = Array.from({ length: Math.min(FIX_CHECK_CONCURRENCY, uniqueFixes.length) }, async () => {
+    for (let entry = uniqueFixes.shift(); entry; entry = uniqueFixes.shift()) {
+      const [spec, group] = entry;
+      let fixCheck: FixCheck;
       try {
-        const r = await checkPackage(`${f.name}@${f.fix}`, deps);
-        f.fixCheck = { verdict: r.verdict, reasons: r.signals.filter((s) => s.level !== "info").map((s) => s.message) };
+        const r = await checkPackage(spec, deps);
+        fixCheck = { verdict: r.verdict, reasons: r.signals.filter((s) => s.level !== "info").map((s) => s.message) };
       } catch (e) {
-        f.fixCheck = { verdict: "unknown", reasons: [`could not check ${f.name}@${f.fix}: ${e instanceof Error ? e.message : String(e)}`] };
+        fixCheck = { verdict: "unknown", reasons: [`could not check ${spec}: ${e instanceof Error ? e.message : String(e)}`] };
+      }
+      for (const f of group) {
+        f.fixCheck = { verdict: fixCheck.verdict, reasons: [...fixCheck.reasons] };
       }
     }
   });
