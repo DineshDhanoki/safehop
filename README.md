@@ -88,7 +88,8 @@ pnpm lockfiles don't record the registry, so every registry package in them is s
 (OSV records by advisory version, KEV and EPSS for 24 hours) in `%LOCALAPPDATA%\safehop\cache` on
 Windows and `$XDG_CACHE_HOME/safehop` or `~/.cache/safehop` elsewhere; set `SAFEHOP_CACHE_DIR` to
 change it. If KEV or EPSS can't be reached, the last cached copy is used, or ranking runs without it,
-and the output says so.
+and the output says so. If only some EPSS batches fail, successful scores are retained and both terminal
+output and JSON notes report how many CVEs could not be scored.
 
 Speed: a 1,270-package lockfile took 6.7 s cold and 4.1 s with a warm cache.
 

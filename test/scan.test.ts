@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { noCache } from "../src/intel/cache.js";
 import { KEV_URL } from "../src/intel/kev.js";
-import { OSV_QUERYBATCH, replayFetchJson } from "../src/intel/http.js";
+import { OSV_QUERYBATCH, OSV_VULN, replayFetchJson } from "../src/intel/http.js";
 import { scanExitCode, scanProject, type ScanDeps, type ScanResult } from "../src/scan/scan.js";
+import { EPSS_URL } from "../src/intel/epss.js";
+import { scanToJson, scanToTerminal } from "../src/report/scan-format.js";
 import type { FetchJson } from "../src/types.js";
 
 const replay = replayFetchJson("fixtures");
@@ -16,6 +18,36 @@ const failing = (match: (url: string) => boolean): FetchJson => async (url, init
 };
 
 describe("scanProject", () => {
+  it("reports a failed EPSS batch in terminal and JSON while retaining successful scores", async () => {
+    let batches = 0;
+    let unavailable = 0;
+    // Extend one recorded advisory with synthetic aliases only to force two EPSS batches.
+    const aliases = Array.from({ length: 160 }, (_, i) => `CVE-2024-${10000 + i}`);
+    const partial: FetchJson = async (url, init) => {
+      if (url.startsWith(`${EPSS_URL}?`)) {
+        batches++;
+        if (batches === 2) {
+          unavailable = (new URL(url).searchParams.get("cve") ?? "").split(",").length;
+          return { status: 503, body: null };
+        }
+      }
+      const res = await replay(url, init);
+      if (url === `${OSV_VULN}GHSA-35jh-r3h4-6jhm`) {
+        const body = res.body as { aliases: string[] };
+        return { ...res, body: { ...body, aliases: [...body.aliases, ...aliases] } };
+      }
+      return res;
+    };
+    const r = await scanProject("test/projects/small", { ...deps, fetchJson: partial });
+    expect(batches).toBe(2);
+    expect(unavailable).toBeGreaterThan(0);
+    const note = `EPSS partly unavailable: ${unavailable} CVEs not scored`;
+    expect(r.notes).toEqual([note]);
+    expect(r.findings.find((f) => f.name === "lodash")?.tier).toBe("epss");
+    expect(scanToTerminal(r, false)).toContain(note);
+    expect(JSON.parse(scanToJson(r)).notes).toEqual([note]);
+  });
+
   it("scans a project end to end from replayed responses", async () => {
     const r = await scanProject("test/projects/small", deps);
     expect(r.findings.map((f) => `${f.name}@${f.version}:${f.tier}`)).toEqual(["flatmap-stream@0.1.1:malware", "lodash@4.17.20:epss"]);
