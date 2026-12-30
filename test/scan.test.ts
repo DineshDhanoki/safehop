@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { noCache } from "../src/intel/cache.js";
 import { KEV_URL } from "../src/intel/kev.js";
@@ -76,6 +79,67 @@ describe("scanProject", () => {
     expect(calls.filter((u) => u === OSV_QUERYBATCH)).toEqual([]);
     expect(r.findings).toEqual([]);
     expect(r.summary.packages).toBe(0);
+  });
+
+  it("fix-checks each unique name@fix only once when multiple versions share a fix", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "safehop-dedupe-"));
+    try {
+      writeFileSync(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "dedupe",
+          version: "1.0.0",
+          lockfileVersion: 3,
+          requires: true,
+          packages: {
+            "": { name: "dedupe", version: "1.0.0", dependencies: { lodash: "4.17.20" } },
+            "node_modules/lodash": {
+              version: "4.17.20",
+              resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz",
+            },
+            "node_modules/a/node_modules/lodash": {
+              version: "4.17.15",
+              resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz",
+            },
+          },
+        }),
+      );
+
+      let registryCalls = 0;
+      const smallBatch = await replay(OSV_QUERYBATCH, {
+        method: "POST",
+        body: JSON.stringify({
+          queries: [
+            { package: { ecosystem: "npm", name: "flatmap-stream" }, version: "0.1.1" },
+            { package: { ecosystem: "npm", name: "left-pad" }, version: "1.3.0" },
+            { package: { ecosystem: "npm", name: "lodash" }, version: "4.17.20" },
+          ],
+        }),
+      });
+      const lodashResult = (smallBatch.body as { results: unknown[] }).results[2];
+
+      const countingFetch: FetchJson = async (url, init) => {
+        if (url === OSV_QUERYBATCH) {
+          return { status: 200, body: { results: [lodashResult, lodashResult] } };
+        }
+        if (url === "https://registry.npmjs.org/lodash") {
+          registryCalls += 1;
+        }
+        return replay(url, init);
+      };
+
+      const r = await scanProject(dir, { ...deps, fetchJson: countingFetch });
+      expect(r.findings).toHaveLength(2);
+      expect(r.findings.map((f) => `${f.name}@${f.version}->${f.fix}`)).toEqual([
+        "lodash@4.17.20->4.18.0",
+        "lodash@4.17.15->4.18.0",
+      ]);
+      expect(r.findings[0]?.fixCheck).toEqual(r.findings[1]?.fixCheck);
+      expect(r.findings[0]?.fixCheck?.verdict).toBe("warn");
+      expect(registryCalls).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
