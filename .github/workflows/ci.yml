@@ -52,6 +52,7 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.safehop.outputs.exit-code }}
           SARIF_FILE: ${{ steps.safehop.outputs.sarif-file }}
+          FINDINGS: ${{ steps.safehop.outputs.findings }}
         run: |
           test "$EXIT_CODE" = "1"
           node -e '
@@ -60,4 +61,5 @@ jobs:
             for (const id of ["safehop/malware", "safehop/exploited"]) if (!rules.has(id)) { console.error("missing " + id); process.exit(1); }
             console.log(s.runs[0].results.length + " SARIF results");
           '
-          test -s "$GITHUB_STEP_SUMMARY"
+          # Each step gets its own step-summary file, so the summary itself is covered by test/action.test.ts.
+          test "$FINDINGS" -ge 2
