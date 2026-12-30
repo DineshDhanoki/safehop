@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { runAction } from "../src/action.js";
 import { noCache } from "../src/intel/cache.js";
 import { replayFetchJson } from "../src/intel/http.js";
@@ -104,3 +105,18 @@ describe("runAction", () => {
     expect(readFileSync(output, "utf8")).toMatch(/exit-code<<(\S+)\n2\n\1\n/);
   });
 });
+
+describe("action.yml", () => {
+  it("parses as YAML with the inputs, outputs and composite steps the README documents", () => {
+    const a = parse(readFileSync("action.yml", "utf8"), { strict: true, uniqueKeys: true }) as {
+      inputs: Record<string, unknown>;
+      outputs: Record<string, unknown>;
+      runs: { using: string; steps: { run?: string }[] };
+    };
+    expect(Object.keys(a.inputs)).toEqual(["path", "lockfile", "strict", "sarif-file"]);
+    expect(Object.keys(a.outputs)).toEqual(["exit-code", "findings", "sarif-file"]);
+    expect(a.runs.using).toBe("composite");
+    expect(a.runs.steps.every((s) => typeof s.run === "string")).toBe(true);
+  });
+});
+
