@@ -40,11 +40,18 @@ function quotedStrings(text: string): { value: string; index: number }[] {
   return out;
 }
 
-function lineAt(text: string, index: number): number {
+/** Line numbers for ascending indexes, counted in one pass over the text. */
+function lineCounter(text: string): (index: number) => number {
+  let pos = 0;
   let line = 1;
-  for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++;
-  return line;
+  return (index) => {
+    for (; pos < index; pos++) if (text.charCodeAt(pos) === 10) line++;
+    return line;
+  };
 }
+
+/** A require(), require.resolve() or import() whose argument is not a plain string. */
+const COMPUTED_REQUIRE = /\b(?:require(?:\s*\.\s*resolve)?|import)\s*\(\s*(?![\s"'`)])/;
 
 function readJson(path: string): Record<string, unknown> | null {
   try {
@@ -100,10 +107,14 @@ export function findUsage(root: string, importers: LockImporter[]): Usage {
     return "react";
   };
 
+  /** For files Babel can't read: every quoted package name counts, and a computed require makes it unknown. */
   const searchText = (text: string, file: string, importer: string): void => {
+    const lineAt = lineCounter(text);
+    const computed = COMPUTED_REQUIRE.exec(text);
+    if (computed) throw new Unknown(`dynamic require or import at ${file}:${lineCounter(text)(computed.index)}`);
     for (const s of quotedStrings(text)) {
       const name = packageOfSpecifier(s.value);
-      if (name) credit(importer, (d) => d.name === name, { kind: "import", file, line: lineAt(text, s.index) });
+      if (name) credit(importer, (d) => d.name === name, { kind: "import", file, line: lineAt(s.index) });
     }
   };
 
@@ -165,7 +176,10 @@ export function findUsage(root: string, importers: LockImporter[]): Usage {
         for (const raw of body.split(/[\s&;()|]+/)) {
           const word = raw.replace(/^["']|["']$/g, "");
           if (word === "" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
-          credit(path, (d) => d.bins.includes(word) || d.name === word || unscoped(d.name) === word, { kind: "script", script });
+          // `--require=ts-node/register` names a package after the `=`; `-r dotenv/config` as its own word.
+          const value = word.startsWith("-") && word.includes("=") ? word.slice(word.indexOf("=") + 1) : word;
+          const pkgName = packageOfSpecifier(value);
+          credit(path, (d) => d.bins.includes(word) || d.name === word || unscoped(d.name) === word || d.name === pkgName, { kind: "script", script });
         }
       }
       if (Object.keys(scripts).length > 0) {

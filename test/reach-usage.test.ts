@@ -141,4 +141,32 @@ describe("findUsage", () => {
     expect(u).toMatchObject({ status: "done", files: 1 });
     expect(usedIn(u).has("qs")).toBe(false);
   });
+
+  it("searches a 3 MB file of quoted strings in under 5 s", () => {
+    const big = '"abc";\n'.repeat(450_000) + 'require("lodash");\n';
+    const t = Date.now();
+    const u = findUsage(project({ "bundle.js": big }), [imp(".", "lodash", "abc")]);
+    expect(Date.now() - t).toBeLessThan(5000);
+    expect(usedIn(u).get("lodash")).toEqual({ kind: "import", file: "bundle.js", line: 450_001 });
+  });
+
+  it("is unknown when a file that does not parse has a computed require", () => {
+    const u = findUsage(project({ "a.js": "// @flow\nfunction f(x: number): string { return require(name); }" }), [imp(".", "qs")]);
+    expect(u).toMatchObject({ status: "unknown" });
+    expect(u.status === "unknown" && u.reason).toMatch(/a\.js/);
+  });
+
+  it("counts a package named by a script's -r, --require=, --loader or --import option", () => {
+    const u = findUsage(
+      project({
+        "package.json": '{"scripts":{"a":"node -r dotenv/config x.js","b":"mocha --require=ts-node/register","c":"node --import tsx/esm y.ts"}}',
+        "i.js": "",
+      }),
+      [imp(".", "dotenv", "ts-node", "tsx", "qs")],
+    );
+    expect(usedIn(u).get("dotenv")).toEqual({ kind: "script", script: "a" });
+    expect(usedIn(u).get("ts-node")).toEqual({ kind: "script", script: "b" });
+    expect(usedIn(u).get("tsx")).toEqual({ kind: "script", script: "c" });
+    expect(usedIn(u).has("qs")).toBe(false);
+  });
 });
