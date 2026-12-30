@@ -67,6 +67,34 @@ describe("scanProject", () => {
     expect(r.skipped.map((s) => s.reason).sort()).toEqual(["invalid name or version", "private registry"]);
   });
 
+  it("never sends an unresolved private package to OSV when .npmrc points to a private registry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "safehop-private-registry-"));
+    try {
+      writeFileSync(join(dir, ".npmrc"), "@corp:registry=https://npm.corp.example/\n");
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({
+        name: "private-registry",
+        lockfileVersion: 3,
+        packages: {
+          "": { dependencies: { "@corp/secret-thing": "1.0.0", "left-pad": "1.3.0" } },
+          "node_modules/@corp/secret-thing": { version: "1.0.0" },
+          "node_modules/left-pad": { version: "1.3.0", resolved: "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz" },
+        },
+      }));
+      const sent: string[] = [];
+      const recording: FetchJson = async (url, init) => {
+        if (url === OSV_QUERYBATCH) {
+          sent.push(...(JSON.parse(init?.body ?? "") as { queries: { package: { name: string } }[] }).queries.map((q) => q.package.name));
+        }
+        return replay(url, init);
+      };
+      const r = await scanProject(dir, { ...deps, fetchJson: recording });
+      expect(sent).toEqual(["left-pad"]);
+      expect(r.skipped).toContainEqual({ name: "@corp/secret-thing", reason: "registry unknown" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("asks OSV nothing for a project with no scannable packages", async () => {
     const calls: string[] = [];
     const r = await scanProject("test/projects/none", {

@@ -88,7 +88,7 @@ describe("parseNpmLock", () => {
     );
   });
 
-  it("keeps bundled packages that have no resolved URL", () => {
+  it("skips bundled packages whose registry cannot be established", () => {
     const r = parseNpmLock(
       lock({
         "": { dependencies: { a: "1.0.0" } },
@@ -97,7 +97,21 @@ describe("parseNpmLock", () => {
       }),
       "package-lock.json",
     );
-    expect(pkg(r, "b@1.0.0")).toMatchObject({ depth: 2, path: ["a", "b"] });
+    expect(pkg(r, "b@1.0.0")).toBeUndefined();
+    expect(r.skipped).toContainEqual({ name: "b", reason: "registry unknown" });
+  });
+
+  it("skips unresolved packages while keeping packages with a public registry URL", () => {
+    const r = parseNpmLock(
+      lock({
+        "": { dependencies: { "@corp/secret-thing": "1.0.0", public: "1.0.0" } },
+        "node_modules/@corp/secret-thing": { version: "1.0.0" },
+        "node_modules/public": { version: "1.0.0", resolved: reg("public", "1.0.0") },
+      }),
+      "package-lock.json",
+    );
+    expect(r.packages.map((p) => p.name)).toEqual(["public"]);
+    expect(r.skipped).toContainEqual({ name: "@corp/secret-thing", reason: "registry unknown" });
   });
 
   it("skips names and versions that cannot be sent to OSV", () => {
