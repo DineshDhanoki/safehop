@@ -153,6 +153,59 @@ Tools:
 The agent is told not to install on block, and to ask you on warn or unknown. MCP depends on the agent
 choosing to call the tool, so for Claude Code use the hook as well.
 
+### 4. GitHub Action
+
+Runs `safehop scan` on every push or pull request. The run log shows the normal output, the run page
+gets a table of the findings that matter, the pull request gets an annotation on each one's lockfile
+line, and a SARIF file is written for GitHub code scanning.
+
+```yaml
+name: safehop
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: kanishk083/safehop@<commit-sha> # pin to a full commit SHA
+        with:
+          path: .            # project directory
+          # lockfile: path/to/package-lock.json   (when the directory has more than one)
+          # strict: true     (fail on any finding, not only malware or KEV)
+          # sarif-file: safehop.sarif
+```
+
+Outputs: `exit-code` (as for `safehop scan`), `findings` (how many matter) and `sarif-file`. The step
+fails like the CLI does: on malware or KEV, or on any finding with `strict: true`.
+
+To see the results in the repository's **Security** tab, upload the SARIF file. Code scanning needs a
+public repository, or GitHub Code Security on a private one; the table and annotations work everywhere.
+
+```yaml
+  scan:
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      # ...the steps above, with continue-on-error: true on the safehop step, then:
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always()
+        with:
+          sarif_file: safehop.sarif
+```
+
+Safehop isn't on npm yet, so the Action builds itself from its own source on each run (about 30 s,
+with `npm ci --ignore-scripts`). It needs Node 22 or newer, set up by `actions/setup-node` as above.
+Nothing it reads from the scanned project or from OSV can be read as a workflow command: the log output
+runs inside `stop-commands`, and annotations and the summary table are escaped.
+
 ## What Safehop checks
 
 Every check resolves the versions npm could actually install (dist-tags, ranges, `engines` limits), then

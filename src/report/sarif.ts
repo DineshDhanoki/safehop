@@ -59,7 +59,7 @@ export function entryLine(lockText: string, kind: "npm" | "pnpm", name: string, 
   return 1;
 }
 
-function ruleOf(f: Row): string {
+export function ruleOf(f: Row): string {
   if (f.malware) return "safehop/malware";
   if (f.kev) return "safehop/exploited";
   return BY_SEVERITY[f.severity];
@@ -76,7 +76,8 @@ function reachText(f: Row): string | null {
   return `used via ${clean(r.via)} at ${clean(e.file)}`;
 }
 
-function message(f: Row): string {
+/** One plain-text line: package, advisory ids, what to do, and whether the project uses it. */
+export function findingMessage(f: Row): string {
   const ids = f.advisories.map((a) => clean(a.id)).join(", ");
   const action = f.malware ? "remove it" : f.fix === null ? "no fix yet" : `fix ${clean(f.fix)}${f.fixCheck ? ` (fix-check ${f.fixCheck.verdict.toUpperCase()})` : ""}`;
   const reach = reachText(f);
@@ -84,8 +85,11 @@ function message(f: Row): string {
 }
 
 /** SARIF 2.1.0 for GitHub code scanning: one result per finding, located at its lockfile entry. */
+/** The lockfile path relative to cwd, with forward slashes. */
+export const lockfileUri = (r: ScanResult, cwd: string): string => relative(cwd, r.lockfile.file).split("\\").join("/");
+
 export function scanToSarif(r: ScanResult, lockText: string, cwd: string): string {
-  const uri = relative(cwd, r.lockfile.file).split("\\").join("/");
+  const uri = lockfileUri(r, cwd);
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -107,7 +111,7 @@ export function scanToSarif(r: ScanResult, lockText: string, cwd: string): strin
           ruleId: ruleOf(f),
           ruleIndex: SARIF_RULES.findIndex((rule) => rule.id === ruleOf(f)),
           level: f.malware || f.kev ? "error" : f.shown ? "warning" : "note",
-          message: { text: message(f) },
+          message: { text: findingMessage(f) },
           locations: [
             {
               physicalLocation: {
