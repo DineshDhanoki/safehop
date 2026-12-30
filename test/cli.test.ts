@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { main } from "../src/cli.js";
 
@@ -127,5 +130,27 @@ describe("safehop scan", () => {
     const r = await run(["scan", "test/projects"]);
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/no lockfile found/);
+  });
+
+  it("scan --sarif writes the file and still prints the normal output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "safehop-sarif-"));
+    try {
+      const file = join(dir, "out.sarif");
+      const r = await run(["scan", "test/projects/small", "--sarif", file]);
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/^safehop scan:/);
+      const s = JSON.parse(readFileSync(file, "utf8"));
+      expect(s.version).toBe("2.1.0");
+      expect(s.runs[0].results).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scan --sarif to an unwritable path exits 2 with a message", async () => {
+    const file = join(tmpdir(), "safehop-no-such-dir-x9", "deeper", "out.sarif");
+    const r = await run(["scan", "test/projects/small", "--sarif", file]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/^safehop: cannot write .*out\.sarif: /);
   });
 });
