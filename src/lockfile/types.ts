@@ -1,5 +1,24 @@
 import semver from "semver";
 
+/** A direct dependency of one importer ("." for the root, else its directory relative to the lockfile). */
+export interface Root {
+  importer: string;
+  name: string;
+}
+
+export interface ImporterDep {
+  name: string;
+  /** Command names the package installs, when the lockfile records them (npm does, pnpm does not). */
+  bins: string[];
+  hasBin: boolean;
+}
+
+/** One package.json the lockfile covers, with all of its direct dependencies. */
+export interface LockImporter {
+  path: string;
+  deps: ImporterDep[];
+}
+
 export interface InstalledPackage {
   name: string;
   version: string;
@@ -11,6 +30,8 @@ export interface InstalledPackage {
   depth: number;
   /** One shortest path of package names, ending with this package. */
   path: string[];
+  /** Every direct dependency, per importer, whose dependency tree contains this package (itself when direct). */
+  roots: Root[];
 }
 
 export interface SkippedPackage {
@@ -24,6 +45,7 @@ export interface LockfileResult {
   lockfileVersion: string;
   packages: InstalledPackage[];
   skipped: SkippedPackage[];
+  importers: LockImporter[];
 }
 
 export class LockfileError extends Error {}
@@ -50,9 +72,18 @@ export function dedupe(found: InstalledPackage[]): InstalledPackage[] {
       continue;
     }
     const best = p.depth < seen.depth ? { depth: p.depth, path: p.path } : { depth: seen.depth, path: seen.path };
-    byId.set(id, { ...seen, ...best, direct: seen.direct || p.direct, devOnly: seen.devOnly && p.devOnly });
+    const roots = [...seen.roots];
+    for (const r of p.roots) if (!roots.some((x) => x.importer === r.importer && x.name === r.name)) roots.push(r);
+    byId.set(id, { ...seen, ...best, direct: seen.direct || p.direct, devOnly: seen.devOnly && p.devOnly, roots });
   }
   return [...byId.values()];
+}
+
+/** Adds a root to the list kept for a key, once. */
+export function addRoot(map: Map<string, Root[]>, key: string, root: Root): void {
+  const list = map.get(key);
+  if (!list) map.set(key, [root]);
+  else if (!list.some((r) => r.importer === root.importer && r.name === root.name)) list.push(root);
 }
 
 /** Adds a skip once per name and reason. */

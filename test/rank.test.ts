@@ -23,6 +23,7 @@ const pkg = (name: string, over: Partial<InstalledPackage> = {}): InstalledPacka
   devOnly: false,
   depth: 1,
   path: [name],
+  roots: [{ importer: ".", name }],
   ...over,
 });
 const rec = (id: string, name: string, over: { severity?: Severity; fixed?: string | null; aliases?: string[]; withdrawn?: boolean } = {}): OsvRecord => {

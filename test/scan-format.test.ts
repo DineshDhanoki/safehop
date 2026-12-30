@@ -10,6 +10,7 @@ const finding = (over: Partial<Finding & { fixCheck?: FixCheck }>): Finding & { 
   devOnly: false,
   depth: 1,
   path: ["x"],
+  roots: [{ importer: ".", name: "x" }],
   advisories: [{ id: "GHSA-1", aliases: [], severity: "HIGH", fixed: "1.0.1" }],
   malware: false,
   kev: false,
