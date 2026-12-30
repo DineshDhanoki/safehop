@@ -1,10 +1,10 @@
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultCacheDir, diskCache, noCache } from "../src/intel/cache.js";
 import { EPSS_URL, getEpss } from "../src/intel/epss.js";
-import { OSV_QUERYBATCH, OSV_VULN, replayFetchJson } from "../src/intel/http.js";
+import { OSV_QUERYBATCH, OSV_VULN, realFetchJson, replayFetchJson } from "../src/intel/http.js";
 import { getKev, KEV_URL } from "../src/intel/kev.js";
 import { getOsvRecords, queryOsvBatch, type OsvRef } from "../src/intel/osv.js";
 import type { FetchJson } from "../src/types.js";
@@ -18,6 +18,7 @@ const tmp = () => {
 };
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  vi.unstubAllGlobals();
 });
 
 const counting = (inner: FetchJson) => {
@@ -35,6 +36,11 @@ const clock = (iso: string) => {
 const HOUR = 3_600_000;
 
 describe("queryOsvBatch", () => {
+  it("preserves a 5xx status when a gateway sends an HTML error page", async () => {
+    vi.stubGlobal("fetch", async () => new Response("<html>gateway unavailable</html>", { status: 502 }));
+    await expect(realFetchJson(OSV_QUERYBATCH, { method: "POST", body: "{}" })).resolves.toEqual({ status: 502, body: null });
+  });
+
   it("batches 1,200 packages into 3 requests and keeps order", async () => {
     const pkgs = Array.from({ length: 1200 }, (_, i) => ({ name: `pkg-${i}`, version: "1.0.0" }));
     pkgs[700] = { name: "lodash", version: "4.17.20" };
@@ -69,6 +75,53 @@ describe("queryOsvBatch", () => {
     await expect(queryOsvBatch([{ name: "a", version: "1.0.0" }], down)).rejects.toThrow(/503/);
     const short: FetchJson = async () => ({ status: 200, body: { results: [] } });
     await expect(queryOsvBatch([{ name: "a", version: "1.0.0" }], short)).rejects.toThrow(/malformed/);
+  });
+
+  it("retries one network failure with the same batch and returns complete results", async () => {
+    const pkgs = [{ name: "lodash", version: "4.17.20" }, { name: "a", version: "1.0.0" }];
+    const seen: string[] = [];
+    const f: FetchJson = async (url, init) => {
+      seen.push(init?.body ?? "");
+      if (seen.length === 1) throw new Error("temporary connection failure");
+      return replay(url, init);
+    };
+    const result = await queryOsvBatch(pkgs, f);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
+    expect(result[0]?.map((ref) => ref.id)).toContain("GHSA-35jh-r3h4-6jhm");
+    expect(result[1]).toEqual([]);
+  });
+
+  it("retries a 5xx once, including a later page, without duplicating earlier results", async () => {
+    const calls: string[] = [];
+    const f: FetchJson = async (_url, init) => {
+      const body = init?.body ?? "";
+      calls.push(body);
+      const token = (JSON.parse(body) as { queries: { page_token?: string }[] }).queries[0]?.page_token;
+      if (!token) return { status: 200, body: { results: [{ vulns: [{ id: "FIRST", modified: "m" }], next_page_token: "next" }] } };
+      if (calls.length === 2) return { status: 502, body: null };
+      return { status: 200, body: { results: [{ vulns: [{ id: "SECOND", modified: "m" }] }] } };
+    };
+    const result = await queryOsvBatch([{ name: "a", version: "1.0.0" }], f);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toBe(calls[1]);
+    expect(result[0]?.map((ref) => ref.id)).toEqual(["FIRST", "SECOND"]);
+  });
+
+  it("still fails closed after two failures, but does not retry 4xx or malformed data", async () => {
+    for (const failure of ["network", "server", "client", "malformed", "invalid-json"] as const) {
+      let calls = 0;
+      const f: FetchJson = async () => {
+        calls++;
+        if (failure === "network") throw new Error("offline");
+        if (failure === "invalid-json") throw new SyntaxError("bad JSON");
+        if (failure === "server") return { status: 503, body: null };
+        if (failure === "client") return { status: 400, body: null };
+        return { status: 200, body: { results: [] } };
+      };
+      await expect(queryOsvBatch([{ name: "a", version: "1.0.0" }], f)).rejects.toThrow();
+      expect(calls).toBe(failure === "network" || failure === "server" ? 2 : 1);
+    }
   });
 });
 
