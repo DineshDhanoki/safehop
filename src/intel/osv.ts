@@ -54,6 +54,19 @@ export interface OsvRecord {
 
 type BatchResult = { vulns?: unknown; next_page_token?: unknown };
 
+async function requestBatchPage(body: string, fetchJson: FetchJson): ReturnType<FetchJson> {
+  const request = () => fetchJson(OSV_QUERYBATCH, { method: "POST", body });
+  let response;
+  try {
+    response = await request();
+  } catch (error) {
+    // A successful HTTP response with malformed JSON is not transient.
+    if (error instanceof SyntaxError) throw error;
+    return request();
+  }
+  return response.status >= 500 && response.status < 600 ? request() : response;
+}
+
 /** Advisory refs for each package, aligned with the input. Throws rather than return a partial answer. */
 export async function queryOsvBatch(pkgs: { name: string; version: string }[], fetchJson: FetchJson): Promise<OsvRef[][]> {
   const out: OsvRef[][] = pkgs.map(() => []);
@@ -61,16 +74,16 @@ export async function queryOsvBatch(pkgs: { name: string; version: string }[], f
     let pending = pkgs.slice(start, start + OSV_BATCH_SIZE).map((p, i) => ({ index: start + i, pkg: p, token: undefined as string | undefined }));
     for (let page = 0; pending.length > 0; page++) {
       if (page >= OSV_MAX_PAGES) throw new Error(`OSV returned more than ${OSV_MAX_PAGES} pages`);
-      const res = await fetchJson(OSV_QUERYBATCH, {
-        method: "POST",
-        body: JSON.stringify({
+      const res = await requestBatchPage(
+        JSON.stringify({
           queries: pending.map((q) => ({
             package: { name: q.pkg.name, ecosystem: "npm" },
             version: q.pkg.version,
             ...(q.token && { page_token: q.token }),
           })),
         }),
-      });
+        fetchJson,
+      );
       if (res.status !== 200) throw new Error(`OSV returned ${res.status}`);
       const results = (res.body as { results?: unknown } | null)?.results;
       if (!Array.isArray(results) || results.length !== pending.length) throw new Error("OSV returned a malformed batch answer");

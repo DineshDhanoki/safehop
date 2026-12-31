@@ -19,7 +19,9 @@ export const realFetchJson: FetchJson = async (url, init) => {
     signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
   const text = await res.text();
-  return { status: res.status, body: text ? JSON.parse(text) : null };
+  // Error gateways often return HTML. Preserve the HTTP status so callers can
+  // retry 5xx without mistaking the page for a malformed successful response.
+  return { status: res.status, body: res.ok && text ? JSON.parse(text) : null };
 };
 
 export function fixtureName(name: string): string {
