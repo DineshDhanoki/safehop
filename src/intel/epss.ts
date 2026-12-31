@@ -6,14 +6,23 @@ const MAX_CVE_PARAM = 2000;
 const DAY = 24 * 3_600_000;
 const CVE = /^CVE-\d{4}-\d{4,}$/;
 
-/** Exploit probability (0–1) per CVE. A CVE FIRST has no score for is absent. Null only when nothing could be loaded. */
-export async function getEpss(cves: string[], fetchJson: FetchJson, cache: Cache): Promise<Map<string, number> | null> {
+export interface EpssResult {
+  /** Exploit probability (0–1). A successful lookup with no score is absent; null means nothing could be loaded. */
+  scores: Map<string, number> | null;
+  /** CVEs in failed batches, excluding successful lookups that returned no score. */
+  unavailable: number;
+}
+
+export async function getEpss(cves: string[], fetchJson: FetchJson, cache: Cache): Promise<EpssResult> {
   const out = new Map<string, number>();
   const missing: string[] = [];
+  let loaded = false;
   for (const cve of new Set(cves.filter((c) => CVE.test(c)))) {
     const hit = cache.get(`epss:${cve}`, DAY);
-    if (typeof hit === "number") out.set(cve, hit);
-    else if (hit === null) continue;
+    if (typeof hit === "number") {
+      out.set(cve, hit);
+      loaded = true;
+    } else if (hit === null) loaded = true;
     else missing.push(cve);
   }
 
@@ -24,7 +33,7 @@ export async function getEpss(cves: string[], fetchJson: FetchJson, cache: Cache
     else batches.push([cve]);
   }
 
-  let failed = false;
+  let unavailable = 0;
   for (const batch of batches) {
     try {
       const res = await fetchJson(`${EPSS_URL}?cve=${batch.join(",")}`);
@@ -39,9 +48,10 @@ export async function getEpss(cves: string[], fetchJson: FetchJson, cache: Cache
         cache.set(`epss:${row.cve}`, score);
       }
       for (const cve of batch) if (!scored.has(cve)) cache.set(`epss:${cve}`, null);
+      loaded = true;
     } catch {
-      failed = true;
+      unavailable += batch.length;
     }
   }
-  return failed && out.size === 0 ? null : out;
+  return { scores: unavailable > 0 && !loaded ? null : out, unavailable };
 }

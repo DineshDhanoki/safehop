@@ -234,11 +234,41 @@ describe("getKev", () => {
 });
 
 describe("getEpss", () => {
+  it("counts cached no-score results as available and does not cache failed batches", async () => {
+    const cache = diskCache(tmp(), () => new Date());
+    cache.set("epss:CVE-2024-1000", null);
+    const down: FetchJson = async () => ({ status: 503, body: null });
+    const result = await getEpss(["CVE-2024-1000", "CVE-2021-23337", "CVE-2021-23337"], down, cache);
+    expect(result).toEqual({ scores: new Map(), unavailable: 1 });
+    const retry = await getEpss(["CVE-2024-1000", "CVE-2021-23337"], replay, cache);
+    expect(retry.unavailable).toBe(0);
+    expect(retry.scores?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
+  });
+
+  it("counts failed requests, not successful responses with no score", async () => {
+    const cves = ["CVE-2021-23337", ...Array.from({ length: 160 }, (_, i) => `CVE-2024-${10000 + i}`)];
+    let calls = 0;
+    let failed: string[] = [];
+    const fetch: FetchJson = async (url, init) => {
+      calls++;
+      if (calls === 2) {
+        failed = (new URL(url).searchParams.get("cve") ?? "").split(",");
+        throw new Error("offline");
+      }
+      return replay(url, init);
+    };
+    const result = await getEpss(cves, fetch, noCache);
+    expect(calls).toBe(2);
+    expect(result.unavailable).toBe(failed.length);
+    expect(result.scores?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
+    expect(result.scores?.size).toBe(1);
+  });
+
   it("loads EPSS for CVEs in batches under 2,000 characters", async () => {
     const cves = ["CVE-2021-23337", ...Array.from({ length: 300 }, (_, i) => `CVE-2024-${10000 + i}`)];
     const { f, calls } = counting(replay);
     const epss = await getEpss(cves, f, noCache);
-    expect(epss?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
+    expect(epss.scores?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
     expect(calls.length).toBeGreaterThan(1);
     for (const c of calls) {
       expect(c.url.startsWith(`${EPSS_URL}?cve=`)).toBe(true);
@@ -252,22 +282,23 @@ describe("getEpss", () => {
     const cache = diskCache(tmp(), () => new Date());
     await getEpss(["CVE-2021-23337"], replay, cache);
     const { f, calls } = counting(replay);
-    expect((await getEpss(["CVE-2021-23337"], f, cache))?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
+    expect((await getEpss(["CVE-2021-23337"], f, cache)).scores?.get("CVE-2021-23337")).toBeCloseTo(0.20608);
     expect(calls).toHaveLength(0);
   });
 
   it("returns null EPSS when FIRST is down and nothing is cached", async () => {
     const down: FetchJson = async () => ({ status: 500, body: null });
-    expect(await getEpss(["CVE-2021-23337"], down, noCache)).toBeNull();
+    expect(await getEpss(["CVE-2021-23337"], down, noCache)).toEqual({ scores: null, unavailable: 1 });
     const cache = diskCache(tmp(), () => new Date());
     await getEpss(["CVE-2021-23337"], replay, cache);
-    const partial = await getEpss(["CVE-2021-23337", "CVE-2024-1"], down, cache);
-    expect([...(partial?.keys() ?? [])]).toEqual(["CVE-2021-23337"]);
+    const partial = await getEpss(["CVE-2021-23337", "CVE-2024-1000"], down, cache);
+    expect([...(partial.scores?.keys() ?? [])]).toEqual(["CVE-2021-23337"]);
+    expect(partial.unavailable).toBe(1);
   });
 
   it("asks for nothing when there are no CVEs", async () => {
     const { f, calls } = counting(replay);
-    expect((await getEpss([], f, noCache))?.size).toBe(0);
+    expect((await getEpss([], f, noCache)).scores?.size).toBe(0);
     expect(calls).toHaveLength(0);
   });
 });
