@@ -194,6 +194,11 @@ describe("final review fixes", () => {
 });
 
 describe("damaged npm entries", () => {
+  it("returns a long lockfile path unchanged", () => {
+    const file = `${"nested/".repeat(20)}package-lock.json`;
+    expect(parseNpmLock(lock({ "": {} }), file).file).toBe(file);
+  });
+
   it("does not coerce an unusable version object", () => {
     expect(() => parseNpmLock(lock({}, { toString: null }), "package-lock.json"))
       .toThrow(/^package-lock.json is damaged:/);
@@ -202,7 +207,7 @@ describe("damaged npm entries", () => {
     const r = parseNpmLock(lock({
       "": { dependencies: { bad: "1.0.0", good: "1.0.0" } },
       "node_modules/bad": invalid,
-      "node_modules/good": { version: "1.0.0" },
+      "node_modules/good": { version: "1.0.0", resolved: "https://registry.npmjs.org/good/-/good-1.0.0.tgz" },
     }), "package-lock.json");
     expect(r.skipped).toContainEqual({ name: "bad", reason: "invalid entry" });
     expect(r.packages.map((p) => p.name)).toEqual(["good"]);

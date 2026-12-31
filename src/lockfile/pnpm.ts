@@ -65,28 +65,28 @@ function isNode(value: unknown): value is Node {
 }
 
 export function parsePnpmLock(text: string, file: string): LockfileResult {
-  file = clean(file);
+  const label = clean(file);
   const docs = parseAllDocuments(stripBom(text));
   const list = Array.isArray(docs) ? docs : [docs];
-  if (list.some((d) => d.errors.length > 0) || list.length === 0) throw new LockfileError(`${file} is not valid YAML`);
+  if (list.some((d) => d.errors.length > 0) || list.length === 0) throw new LockfileError(`${label} is not valid YAML`);
   let raw: unknown;
   try {
     raw = list[list.length - 1]?.toJS({ maxAliasCount: 100 });
   } catch {
-    throw new LockfileError(`${file} is damaged: cannot read YAML document`);
+    throw new LockfileError(`${label} is damaged: cannot read YAML document`);
   }
-  if (!isRecord(raw)) throw new LockfileError(`${file} is damaged: expected an object`);
+  if (!isRecord(raw)) throw new LockfileError(`${label} is damaged: expected an object`);
   if (raw.lockfileVersion !== undefined && typeof raw.lockfileVersion !== "number" && typeof raw.lockfileVersion !== "string") {
-    throw new LockfileError(`${file} is damaged: "lockfileVersion" must be a number or string`);
+    throw new LockfileError(`${label} is damaged: "lockfileVersion" must be a number or string`);
   }
   for (const key of ["importers", "packages", "snapshots"]) {
-    if (raw[key] !== undefined && !isRecord(raw[key])) throw new LockfileError(`${file} is damaged: "${key}" must be a map`);
+    if (raw[key] !== undefined && !isRecord(raw[key])) throw new LockfileError(`${label} is damaged: "${key}" must be a map`);
   }
   const doc = raw as Doc;
 
   const v = String(doc.lockfileVersion ?? "");
   const v6 = /^6\./.test(v);
-  if (!v6 && !/^9\./.test(v)) throw new LockfileError(`${file} lockfileVersion ${clean(v) || "(missing)"} is not supported`);
+  if (!v6 && !/^9\./.test(v)) throw new LockfileError(`${label} lockfileVersion ${clean(v) || "(missing)"} is not supported`);
 
   const skipped: SkippedPackage[] = [];
   const invalidNodes = new Set<string>();

@@ -55,24 +55,24 @@ function skipReason(entry: NpmEntry): string | null {
 }
 
 export function parseNpmLock(text: string, file: string): LockfileResult {
-  file = clean(file);
+  const label = clean(file);
   let data: unknown;
   try {
     data = JSON.parse(stripBom(text)) as typeof data;
   } catch {
-    throw new LockfileError(`${file} is not valid JSON`);
+    throw new LockfileError(`${label} is not valid JSON`);
   }
-  if (!isRecord(data)) throw new LockfileError(`${file} is damaged: expected an object`);
+  if (!isRecord(data)) throw new LockfileError(`${label} is damaged: expected an object`);
   if (data.lockfileVersion !== undefined && typeof data.lockfileVersion !== "number" && typeof data.lockfileVersion !== "string") {
-    throw new LockfileError(`${file} is damaged: "lockfileVersion" must be a number or string`);
+    throw new LockfileError(`${label} is damaged: "lockfileVersion" must be a number or string`);
   }
   if (data.lockfileVersion !== 2 && data.lockfileVersion !== 3) {
     if (data.lockfileVersion === 1 || data.lockfileVersion === undefined) {
-      throw new LockfileError(`${file} lockfileVersion 1 is not supported: run npm install with npm 7 or newer to upgrade it`);
+      throw new LockfileError(`${label} lockfileVersion 1 is not supported: run npm install with npm 7 or newer to upgrade it`);
     }
-    throw new LockfileError(`${file} lockfileVersion ${clean(String(data.lockfileVersion))} is not supported`);
+    throw new LockfileError(`${label} lockfileVersion ${clean(String(data.lockfileVersion))} is not supported`);
   }
-  if (!isRecord(data.packages)) throw new LockfileError(`${file} is damaged: has no usable "packages" section`);
+  if (!isRecord(data.packages)) throw new LockfileError(`${label} is damaged: has no usable "packages" section`);
   const skipped: SkippedPackage[] = [];
   const entries: Record<string, NpmEntry> = Object.create(null);
   for (const [key, value] of Object.entries(data.packages)) {

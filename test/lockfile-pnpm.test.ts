@@ -183,6 +183,11 @@ describe("final review fixes", () => {
 });
 
 describe("damaged pnpm entries", () => {
+  it("returns a long lockfile path unchanged", () => {
+    const file = `${"nested/".repeat(20)}pnpm-lock.yaml`;
+    expect(parsePnpmLock(read("v9.yaml"), file).file).toBe(file);
+  });
+
   it("skips invalid v6 nodes while retaining valid root dependencies", () => {
     const r = parsePnpmLock("lockfileVersion: '6.0'\ndependencies:\n  bad: 1.0.0\n  good: 1.0.0\npackages:\n  /bad@1.0.0: null\n  /good@1.0.0: {}\n", "pnpm-lock.yaml");
     expect(r.skipped).toContainEqual({ name: "bad", reason: "invalid entry" });
