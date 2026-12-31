@@ -505,6 +505,22 @@ describe("hook .npmrc registry selection", () => {
       expect(seen).toEqual([]);
     } finally { rmSync(cwd, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); }
   });
+
+  it("uses an inherited custom userconfig without querying a private package on npm", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "safehop-npmrc-project-"));
+    const homeDir = mkdtempSync(join(tmpdir(), "safehop-npmrc-home-"));
+    try {
+      const config = join(homeDir, "custom.npmrc");
+      writeFileSync(config, "@corp:registry=https://packages.example/\n");
+      const seen: string[] = [];
+      const fetchJson: FetchJson = async (url, init) => { seen.push(url); return replay(url, init); };
+      const result = await runClaudeHook(input("npm i @corp/secret-thing", cwd), { fetchJson, now }, {
+        homeDir, env: { npm_config_userconfig: config },
+      });
+      expect(decision(result.stdout).permissionDecision).toBe("ask");
+      expect(seen).toEqual([]);
+    } finally { rmSync(cwd, { recursive: true, force: true }); rmSync(homeDir, { recursive: true, force: true }); }
+  });
 });
 
 describe("final review fixes: parser", () => {

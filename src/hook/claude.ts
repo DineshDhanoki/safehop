@@ -49,7 +49,7 @@ export function hookFailure(err: unknown): HookResult {
  */
 export async function runClaudeHook(stdin: string, deps: CheckDeps, opts: HookOptions = {}): Promise<HookResult> {
   try {
-    return await decide(stdin, deps, opts.deadlineMs ?? HOOK_DEADLINE_MS, opts.powershellExe, opts.homeDir ?? homedir(), opts.env ?? process.env);
+    return await decide(stdin, deps, opts.deadlineMs ?? HOOK_DEADLINE_MS, opts.powershellExe, opts.homeDir ?? homedir(), opts.env ?? (opts.homeDir === undefined ? process.env : {}));
   } catch (err) {
     return hookFailure(err);
   }

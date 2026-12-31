@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseSpec } from "../spec.js";
 import type { ParsedCommand } from "./command.js";
 
@@ -42,7 +42,14 @@ export function applyNpmrc(parsed: ParsedCommand, cwd: string, homeDir: string, 
   }
   let selected: Map<string, string>;
   try {
-    selected = selectors(join(homeDir, ".npmrc"));
+    const inherited = new Map(Object.entries(env).map(([key, value]) => [key.toLowerCase(), value]));
+    const globalConfig = inherited.get("npm_config_globalconfig");
+    const userConfig = inherited.get("npm_config_userconfig") ?? join(homeDir, ".npmrc");
+    if ((globalConfig && !isAbsolute(globalConfig)) || !isAbsolute(userConfig)) {
+      throw new Error("ambiguous npm config path");
+    }
+    selected = globalConfig ? selectors(globalConfig) : new Map();
+    for (const [key, value] of selectors(userConfig)) selected.set(key, value);
     const ancestors: string[] = [];
     for (let dir = resolve(cwd); ; dir = dirname(dir)) {
       ancestors.push(dir);
@@ -51,9 +58,9 @@ export function applyNpmrc(parsed: ParsedCommand, cwd: string, homeDir: string, 
     for (const dir of ancestors.reverse()) {
       for (const [key, value] of selectors(join(dir, ".npmrc"))) selected.set(key, value);
     }
-    for (const [key, value] of Object.entries(env)) {
-      const configKey = key.toLowerCase().replace(/^npm_config_/, "");
-      if (key.toLowerCase().startsWith("npm_config_") && value !== undefined &&
+    for (const [key, value] of inherited) {
+      const configKey = key.replace(/^npm_config_/, "");
+      if (key.startsWith("npm_config_") && value !== undefined &&
           (configKey === "registry" || /^@[^/:\s]+:registry$/.test(configKey))) selected.set(configKey, value);
     }
   } catch {

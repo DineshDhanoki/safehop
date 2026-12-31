@@ -136,7 +136,7 @@ A network failure, a check that takes longer than 25 seconds, or an error inside
 lets an install through: each one becomes a question to you.
 
 For named packages, the hook reads `.npmrc` registry selectors in the current directory, its ancestors,
-and your home directory. If a scope
+and your user and global npm config files (including paths set through npm's environment variables). If a scope
 points away from the public npm registry, Safehop does not send that package name to npm or OSV and asks
 you to approve the install. A whole-registry override also asks without checking those package names.
 The nearest project setting takes precedence over the user setting. Auth tokens are ignored, never
@@ -221,8 +221,7 @@ Safehop is honest about what it does not do:
 - **Only the hook reads `.npmrc` registry selectors.** CLI and MCP checks still use the public npm
   registry. The hook does not verify packages served by private registries; it asks you. Registry flags
   and variables on the command itself are detected and sent to you to approve. Inherited npm registry
-  variables are also checked. Other package-manager config files and inherited custom config-file paths
-  are not resolved.
+  variables are also checked. Other package-manager config files are not resolved.
 
 ## How it compares
 
