@@ -46,7 +46,7 @@ const added = feed.vulnerabilities.filter((v) => cves.includes(v.cveID) && !kevI
 const vulnerabilities = [...old.vulnerabilities, ...added];
 save("fixtures/kev.json", { title: feed.title, catalogVersion: feed.catalogVersion, dateReleased: feed.dateReleased, count: vulnerabilities.length, vulnerabilities });
 
-const epss = (await getEpss(cves, realFetchJson, noCache)) ?? new Map<string, number>();
+const epss = (await getEpss(cves, realFetchJson, noCache)).scores ?? new Map<string, number>();
 for (const cve of epss.keys()) {
   const res = await realFetchJson(`${EPSS_URL}?cve=${cve}`);
   save(`fixtures/epss/${cve}.json`, res.body);

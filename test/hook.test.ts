@@ -57,7 +57,7 @@ describe("parseCommand", () => {
     expect(await specs(cmd)).toEqual(expected);
   });
 
-  it.each([
+  itPs.each([
     ["& npm i evil", ["evil"]],
     ["C:\\nodejs\\npm.cmd install evil", ["evil"]],
   ])("sees through PowerShell syntax: %s", async (cmd, expected) => {
@@ -322,7 +322,7 @@ describe("runClaudeHook", () => {
     expect(decision((await runClaudeHook(input("npm i left-pad@99.0.0"), deps)).stdout).permissionDecision).toBe("ask");
   });
 
-  it("guards the PowerShell tool too", async () => {
+  itPs("guards the PowerShell tool too", async () => {
     const r = await runClaudeHook(input("npm.cmd i safehop-demo-axioslike", "PowerShell"), deps);
     expect(decision(r.stdout).permissionDecision).toBe("deny");
   });

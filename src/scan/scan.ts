@@ -55,10 +55,11 @@ export async function scanProject(dir: string, deps: ScanDeps, opts: { lockfile?
   const notes: string[] = [];
   const kev = live.length > 0 ? await getKev(deps.fetchJson, deps.cache) : new Set<string>();
   if (kev === null) notes.push(KEV_NOTE);
-  const epss = cves.length > 0 ? await getEpss(cves, deps.fetchJson, deps.cache) : new Map<string, number>();
-  if (epss === null) notes.push(EPSS_NOTE);
+  const epss = await getEpss(cves, deps.fetchJson, deps.cache);
+  if (epss.scores === null) notes.push(EPSS_NOTE);
+  else if (epss.unavailable > 0) notes.push(`EPSS partly unavailable: ${epss.unavailable} CVEs not scored`);
 
-  const findings: ScanResult["findings"] = buildFindings(pkgs, perPackage, kev ?? new Set(), epss ?? new Map(), opts.all, (p) =>
+  const findings: ScanResult["findings"] = buildFindings(pkgs, perPackage, kev ?? new Set(), epss.scores ?? new Map(), opts.all, (p) =>
     reachOf(p, usage),
   );
   const toCheck = findings.filter((f) => f.shown && f.fix !== null);

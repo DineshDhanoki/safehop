@@ -97,12 +97,17 @@ Action below). The normal output still goes to stdout.
 
 **What `scan` sends, and where.** The names and versions of the project's public-registry dependencies
 go to api.osv.dev, the CVE ids it found go to api.first.org, and the KEV list is downloaded from
-cisa.gov. Packages from a private registry (npm lockfiles) and local or git packages are not sent.
-pnpm lockfiles don't record the registry, so every registry package in them is sent. Answers are cached
+cisa.gov. Packages from a private registry (npm lockfiles), entries with no `resolved` URL, and
+local or git packages are not sent. Entries without a `resolved` URL are listed as `registry unknown`
+in the skipped packages, even when they came from the public registry, because the lockfile does not
+prove their origin. pnpm lockfiles don't record the registry, so every registry package in them is sent.
+Check the `not checked` count in scan output: skipped packages receive no OSV verdict, and a scan
+can still exit 0 when it has no malware or KEV findings. Answers are cached
 (OSV records by advisory version, KEV and EPSS for 24 hours) in `%LOCALAPPDATA%\safehop\cache` on
 Windows and `$XDG_CACHE_HOME/safehop` or `~/.cache/safehop` elsewhere; set `SAFEHOP_CACHE_DIR` to
 change it. If KEV or EPSS can't be reached, the last cached copy is used, or ranking runs without it,
-and the output says so.
+and the output says so. If only some EPSS batches fail, successful scores are retained and both terminal
+output and JSON notes report how many CVEs could not be scored.
 
 Speed: a 1,270-package lockfile took 6.7 s cold and 4.1 s with a warm cache.
 

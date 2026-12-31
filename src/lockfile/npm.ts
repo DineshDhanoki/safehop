@@ -46,7 +46,7 @@ function parentLocation(loc: string): string | null {
 function skipReason(entry: NpmEntry): string | null {
   if (entry.link) return "workspace link";
   const r = entry.resolved;
-  if (r === undefined) return null;
+  if (r === undefined) return "registry unknown";
   if (r.startsWith("git") || r.startsWith("github:")) return "git";
   if (r.startsWith("file:")) return "local";
   try {
